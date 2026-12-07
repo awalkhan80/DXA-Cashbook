@@ -157,7 +157,7 @@ export default function App() {
   };
 
   const handleExportExcel = () => {
-    exportToExcel(transactions);
+    void exportToExcel(transactions);
   };
 
   return (
