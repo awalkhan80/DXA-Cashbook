@@ -33,8 +33,11 @@ const CATEGORY_OPTIONS_BY_TYPE: Record<TransactionType, string[]> = {
     'Tripa Vehicle Expense',
     'Popcorn Counter Settlement',
     'Owner Personal Drawings - Faran',
-    'Supermarket Maintenance',
+    'Supermarket Expense',
+    'Supermarket Petty Cash',
+    'Ticket Counter Minus Balance',
     'General Expenses',
+
   ],
   receipt: [
     'Buggy Rent Revenue',
