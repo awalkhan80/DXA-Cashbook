@@ -1,0 +1,168 @@
+import React, { useState } from 'react';
+import { Transaction } from '../types/accounting';
+import { parseExcelFile, detectDuplicate } from '../utils/accountingEngine';
+import { FileSpreadsheet, Upload, AlertTriangle, CheckCircle2, Download } from 'lucide-react';
+
+interface ExcelImportExportModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onImportTransactions: (txs: Partial<Transaction>[]) => void;
+  onExportExcel: () => void;
+  existingTransactions: Transaction[];
+}
+
+export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
+  isOpen,
+  onClose,
+  onImportTransactions,
+  onExportExcel,
+  existingTransactions
+}) => {
+  if (!isOpen) return null;
+
+  const [parsedData, setParsedData] = useState<Partial<Transaction>[]>([]);
+  const [sheetNames, setSheetNames] = useState<string[]>([]);
+  const [fileName, setFileName] = useState('');
+  const [duplicateCount, setDuplicateCount] = useState(0);
+  const [isImported, setIsImported] = useState(false);
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFileName(file.name);
+
+    try {
+      const { transactions, sheetNames } = await parseExcelFile(file);
+      setSheetNames(sheetNames);
+      
+      // Check duplicates
+      let dupes = 0;
+      const marked = transactions.map(t => {
+        const isDup = detectDuplicate(t, existingTransactions);
+        if (isDup) dupes++;
+        return { ...t, isDuplicate: isDup };
+      });
+
+      setParsedData(marked);
+      setDuplicateCount(dupes);
+      setIsImported(false);
+    } catch (err) {
+      console.error('Error parsing Excel:', err);
+      alert('Failed to parse Excel file. Please ensure valid format.');
+    }
+  };
+
+  const handleConfirmImport = () => {
+    onImportTransactions(parsedData);
+    setIsImported(true);
+    setTimeout(() => {
+      onClose();
+    }, 1200);
+  };
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in duration-200">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-lg font-bold text-slate-900 flex items-center">
+            <FileSpreadsheet className="w-5 h-5 mr-2 text-emerald-600" /> Excel Import & Export Manager
+          </h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-lg font-bold">&times;</button>
+        </div>
+
+        <div className="space-y-6 text-sm">
+          {/* Upload Section */}
+          <div className="bg-slate-50 border-2 border-dashed border-slate-200 rounded-2xl p-6 text-center">
+            <Upload className="w-8 h-8 mx-auto text-slate-400 mb-2" />
+            <h4 className="font-semibold text-slate-800 mb-1">Upload Excel Accounting Workbook</h4>
+            <p className="text-xs text-slate-500 mb-4">Supports .xlsx files with monthly tabs, ticket counter & supermarket registers</p>
+            
+            <label className="inline-flex items-center px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs cursor-pointer transition shadow-sm">
+              <span>Choose Excel File</span>
+              <input type="file" accept=".xlsx, .xls" onChange={handleFileUpload} className="hidden" />
+            </label>
+            {fileName && <div className="mt-2 text-xs font-mono text-slate-600">Selected: {fileName}</div>}
+          </div>
+
+          {parsedData.length > 0 && (
+            <div className="space-y-4">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between text-xs text-emerald-800">
+                <div>
+                  <span className="font-bold">Successfully Parsed:</span> {parsedData.length} transactions found across sheets: {sheetNames.join(', ')}.
+                  {duplicateCount > 0 && (
+                    <div className="text-amber-700 font-semibold mt-1 flex items-center">
+                      <AlertTriangle className="w-3.5 h-3.5 mr-1" /> {duplicateCount} potential duplicate transactions detected.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-100 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="p-2.5">Date</th>
+                      <th className="p-2.5">Register</th>
+                      <th className="p-2.5">Description</th>
+                      <th className="p-2.5 text-right">Amount</th>
+                      <th className="p-2.5 text-center">Duplicate?</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {parsedData.map((t, idx) => (
+                      <tr key={idx} className={t.isDuplicate ? 'bg-amber-50/60' : ''}>
+                        <td className="p-2.5 font-mono">{t.date}</td>
+                        <td className="p-2.5 capitalize">{t.register?.replace('_', ' ')}</td>
+                        <td className="p-2.5 font-medium">{t.description}</td>
+                        <td className="p-2.5 text-right font-semibold">AED {t.amount?.toLocaleString()}</td>
+                        <td className="p-2.5 text-center">
+                          {t.isDuplicate ? (
+                            <span className="text-amber-600 font-bold">Duplicate</span>
+                          ) : (
+                            <span className="text-emerald-600">New</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {isImported && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-center text-emerald-700 font-bold text-xs flex items-center justify-center">
+              <CheckCircle2 className="w-4 h-4 mr-1.5" /> Transactions imported and posted successfully!
+            </div>
+          )}
+
+          <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+            <button
+              onClick={onExportExcel}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-medium text-xs flex items-center transition"
+            >
+              <Download className="w-4 h-4 mr-1.5" /> Export All to Excel
+            </button>
+
+            <div className="space-x-2">
+              <button
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-medium text-xs hover:bg-slate-200"
+              >
+                Cancel
+              </button>
+              {parsedData.length > 0 && !isImported && (
+                <button
+                  onClick={handleConfirmImport}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs hover:bg-emerald-500 shadow-sm"
+                >
+                  Confirm Import ({parsedData.length} items)
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "CashLedger Pro - Multi-Register Double-Entry Accounting PWA",
+  "description": "Offline-first double-entry cash management system supporting Ticket Counter, Supermarket, bank withdrawals, counter collections, VAT tracking, Excel import/export, and automated testing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

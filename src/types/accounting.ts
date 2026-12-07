@@ -1,0 +1,91 @@
+export type RegisterType = 
+  | 'ticket_counter' 
+  | 'supermarket' 
+  | 'bank' 
+  | 'cafe' 
+  | 'photo_studio' 
+  | 'popcorn' 
+  | 'ice_cream' 
+  | 'juice' 
+  | 'necklace' 
+  | 'inter_register' 
+  | 'expense' 
+  | 'equity' 
+  | 'shortage' 
+  | 'surplus'
+  | 'revenue';
+
+export type TransactionType = 
+  | 'receipt' 
+  | 'expense' 
+  | 'bank_withdrawal' 
+  | 'counter_collection' 
+  | 'transfer' 
+  | 'opening_balance' 
+  | 'shortage' 
+  | 'surplus' 
+  | 'reversal';
+
+export type VatStatus = 'included' | 'excluded' | 'no_vat' | 'unknown';
+
+export interface JournalEntryLine {
+  debitAccount: string;
+  creditAccount: string;
+  amount: number;
+}
+
+export interface Transaction {
+  id: string;
+  timestamp: string;
+  date: string; // YYYY-MM-DD
+  register: 'ticket_counter' | 'supermarket' | 'general';
+  type: TransactionType;
+  sourceAccount: string;
+  targetAccount: string;
+  amount: number;
+  description: string;
+  category: string;
+  vatStatus: VatStatus;
+  vatPercentage: number;
+  vatAmount: number;
+  totalPaid: number;
+  supplierName?: string;
+  invoiceNumber?: string;
+  referenceId?: string;
+  status: 'posted' | 'reversed';
+  journalEntries: JournalEntryLine[];
+  createdBy: string;
+  isDuplicate?: boolean;
+  originalTransactionId?: string;
+  history?: {
+    timestamp: string;
+    action: string;
+    changes: string;
+  }[];
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+  register?: string;
+}
+
+export interface CashReconciliation {
+  id: string;
+  date: string;
+  register: 'ticket_counter' | 'supermarket';
+  expectedCash: number;
+  actualCash: number;
+  difference: number;
+  status: 'shortage' | 'surplus' | 'matched';
+  notes: string;
+  recordedBy: string;
+}
+
+export interface TestResultItem {
+  testNumber: number;
+  title: string;
+  status: 'Pass' | 'Fail' | 'Pending';
+  result: string;
+}
