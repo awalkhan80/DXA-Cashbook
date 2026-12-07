@@ -12,6 +12,75 @@ interface AddTransactionModalProps {
   editingTransaction?: Transaction | null;
 }
 
+const CATEGORY_OPTIONS_BY_TYPE: Record<TransactionType, string[]> = {
+  expense: [
+    'Café Expenses',
+    'Supermarket Operating Expense',
+    'Buggy Fuel & Petrol',
+    'Buggy Station Rent',
+    'Buggy Station Rent (Advance)',
+    'Buggy Station Rent (Payback)',
+    'Buggy Repairs & Maintenance',
+    'Buggy Station Maintenance',
+    'Photo Studio Supplies',
+    'Utilities & Water',
+    'Printing & Stationery',
+    'Staff Salary & Advances',
+    'Staff Sales Commission',
+    'Marketing & Customer Reviews',
+    'Recovery & Towing Charges',
+    'Tripa Vehicle Expense',
+    'Popcorn Counter Settlement',
+    'Owner Personal Drawings - Faran',
+    'Supermarket Maintenance',
+    'General Expenses',
+  ],
+  receipt: [
+    'Buggy Rent Revenue',
+    'Ticket Counter Sales Access Amount',
+    'Supermarket Sales Revenue',
+    'Owner Capital Injection',
+    'Owner Cash Advance',
+    'Capital & Funding Receipts',
+    'Foreign Exchange Surplus',
+    'Other Cash Receipt',
+  ],
+  bank_withdrawal: [
+    'Bank Withdrawal',
+    'Bank Cash Withdrawal — Main Account',
+  ],
+  counter_collection: [
+    'Counter Collections — Café',
+    'Counter Collections — Photo Studio',
+    'Counter Collections — Popcorn',
+    'Counter Collections — Ice Cream',
+    'Counter Collections — Juice',
+    'Counter Collections — Necklace',
+  ],
+  transfer: [
+    'Inter-Register Petty Cash Transfer',
+    'Supermarket Petty Cash',
+    'Ticket Counter Cash Transfer',
+  ],
+  opening_balance: [
+    'Opening Balance',
+    'Opening Balance Equity',
+  ],
+  shortage: [
+    'Counter Deficit Settlement',
+    'Cash Shortage Adjustment',
+  ],
+  surplus: [
+    'Cash Surplus Adjustment',
+    'Foreign Exchange Surplus',
+  ],
+  reversal: [
+    'Audit Reversal Adjustment',
+  ],
+};
+
+const CUSTOM_CATEGORY_VALUE = '__custom__';
+
 export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   isOpen,
   onClose,
@@ -20,33 +89,62 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   transactions,
   editingTransaction
 }) => {
-  if (!isOpen) return null;
-
   const [register, setRegister] = useState<'ticket_counter' | 'supermarket'>('ticket_counter');
-  const [type, setType] = useState<TransactionType>('receipt');
+  const [type, setType] = useState<TransactionType>('expense');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
-  const [category, setCategory] = useState('Sales');
+  const [category, setCategory] = useState(CATEGORY_OPTIONS_BY_TYPE.expense[0]);
+  const [customCategory, setCustomCategory] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [allowNegative, setAllowNegative] = useState(false);
 
   useEffect(() => {
+    if (!isOpen) return;
+
     if (editingTransaction) {
+      const txType = editingTransaction.type || 'expense';
+      const validOptions = CATEGORY_OPTIONS_BY_TYPE[txType] || CATEGORY_OPTIONS_BY_TYPE.expense;
+      const existingCat = editingTransaction.category || validOptions[0];
+
       setRegister(editingTransaction.register === 'ticket_counter' ? 'ticket_counter' : 'supermarket');
-      setType(editingTransaction.type);
+      setType(txType);
       setAmount(String(editingTransaction.amount));
       setDescription(editingTransaction.description);
-      setCategory(editingTransaction.category);
       setDate(editingTransaction.date);
+      setAllowNegative(false);
+
+      if (validOptions.includes(existingCat)) {
+        setCategory(existingCat);
+        setCustomCategory('');
+      } else {
+        setCategory(CUSTOM_CATEGORY_VALUE);
+        setCustomCategory(existingCat);
+      }
     } else {
       setRegister('ticket_counter');
-      setType('receipt');
+      setType('expense');
       setAmount('');
       setDescription('');
-      setCategory('Sales');
+      setCategory(CATEGORY_OPTIONS_BY_TYPE.expense[0]);
+      setCustomCategory('');
       setDate(new Date().toISOString().split('T')[0]);
+      setAllowNegative(false);
     }
   }, [editingTransaction, isOpen]);
+
+  if (!isOpen) return null;
+
+  const availableCategories = CATEGORY_OPTIONS_BY_TYPE[type] || CATEGORY_OPTIONS_BY_TYPE.expense;
+  const resolvedCategory = category === CUSTOM_CATEGORY_VALUE
+    ? (customCategory.trim() || availableCategories[0])
+    : category;
+
+  const handleTypeChange = (newType: TransactionType) => {
+    setType(newType);
+    const nextOptions = CATEGORY_OPTIONS_BY_TYPE[newType] || CATEGORY_OPTIONS_BY_TYPE.expense;
+    setCategory(nextOptions[0]);
+    setCustomCategory('');
+  };
 
   const balances = calculateBalances(transactions);
   const currentCash = register === 'ticket_counter' ? balances.ticketCounterCash : balances.supermarketCash;
@@ -64,19 +162,25 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     if (numAmount <= 0) return;
     if (willBeNegative && !allowNegative) return;
 
-    let source = register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash';
-    let target = category;
+    const registerCash = register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash';
+    let source = registerCash;
+    let target = resolvedCategory;
+
     if (type === 'bank_withdrawal') {
       source = 'Bank Account';
-      target = register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash';
-    } else if (type === 'counter_collection') {
-      source = category || 'Café Collections';
-      target = register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash';
+      target = registerCash;
+    } else if (type === 'counter_collection' || type === 'receipt' || type === 'surplus') {
+      source = resolvedCategory;
+      target = registerCash;
     } else if (type === 'transfer') {
+      source = registerCash;
       target = register === 'ticket_counter' ? 'Supermarket Cash' : 'Ticket Counter Cash';
     } else if (type === 'opening_balance') {
       source = 'Opening Balance Equity';
-      target = register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash';
+      target = registerCash;
+    } else if (type === 'shortage') {
+      source = registerCash;
+      target = registerCash;
     }
 
     if (editingTransaction && onUpdateTransaction) {
@@ -87,8 +191,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         sourceAccount: source,
         targetAccount: target,
         amount: numAmount,
-        description: description || `${type.replace('_', ' ')} entry`,
-        category,
+        description: description || `${resolvedCategory} entry`,
+        category: resolvedCategory,
         totalPaid: numAmount,
         vatStatus: 'no_vat',
         vatPercentage: 0,
@@ -102,8 +206,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         sourceAccount: source,
         targetAccount: target,
         amount: numAmount,
-        description: description || `${type.replace('_', ' ')} entry`,
-        category,
+        description: description || `${resolvedCategory} entry`,
+        category: resolvedCategory,
         vatStatus: 'no_vat',
         vatPercentage: 0,
         vatAmount: 0,
@@ -139,7 +243,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Cash Register</label>
               <select
                 value={register}
-                onChange={(e) => setRegister(e.target.value as any)}
+                onChange={(e) => setRegister(e.target.value as 'ticket_counter' | 'supermarket')}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               >
                 <option value="ticket_counter">Ticket Counter Cash</option>
@@ -151,11 +255,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Transaction Type</label>
               <select
                 value={type}
-                onChange={(e) => setType(e.target.value as any)}
+                onChange={(e) => handleTypeChange(e.target.value as TransactionType)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               >
-                <option value="receipt">Receipt / Sale</option>
                 <option value="expense">Expense</option>
+                <option value="receipt">Receipt / Sale</option>
                 <option value="bank_withdrawal">Bank Withdrawal</option>
                 <option value="counter_collection">Counter Collection</option>
                 <option value="transfer">Inter-Register Transfer</option>
@@ -199,14 +303,28 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
           <div>
             <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Accounting Category / Account</label>
-            <input
-              type="text"
-              placeholder="e.g. Café Expenses, Buggy Petrol, Supermarket Petty Cash..."
+            <select
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               required
               className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
-            />
+            >
+              {availableCategories.map((cat) => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+              <option value={CUSTOM_CATEGORY_VALUE}>Other / Custom Category...</option>
+            </select>
+
+            {category === CUSTOM_CATEGORY_VALUE && (
+              <input
+                type="text"
+                placeholder="Enter custom accounting category or account..."
+                value={customCategory}
+                onChange={(e) => setCustomCategory(e.target.value)}
+                required
+                className="mt-2 w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+              />
+            )}
           </div>
 
           <div>
