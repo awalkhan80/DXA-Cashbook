@@ -16,6 +16,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { INITIAL_TRANSACTIONS } from './data/initialTransactions';
 
 const STORAGE_KEY = 'cashledger_transactions_v9';
+const NOV_CLEANUP_KEY = 'cashledger_november_removed_v1';
 const LEGACY_KEYS = [
   'cashledger_transactions_v1',
   'cashledger_transactions_v2',
@@ -29,6 +30,8 @@ const LEGACY_KEYS = [
   'cashledger_transactions_master_v1'
 ];
 
+const isNovemberEntry = (tx: Transaction) => /^\d{4}-11-/.test(String(tx?.date || ''));
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [transactions, setTransactions] = useState<Transaction[]>(() => {
@@ -36,8 +39,14 @@ export default function App() {
       LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return JSON.parse(saved);
+        const parsed: Transaction[] = JSON.parse(saved);
+        if (!localStorage.getItem(NOV_CLEANUP_KEY)) {
+          localStorage.setItem(NOV_CLEANUP_KEY, '1');
+          return Array.isArray(parsed) ? parsed.filter((tx) => !isNovemberEntry(tx)) : INITIAL_TRANSACTIONS;
+        }
+        return parsed;
       }
+      localStorage.setItem(NOV_CLEANUP_KEY, '1');
     } catch (e) {
       console.error('Error loading saved transactions:', e);
     }
