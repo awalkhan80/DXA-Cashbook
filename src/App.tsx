@@ -126,6 +126,10 @@ export default function App() {
     }));
   };
 
+  const handleDeleteTransaction = (id: string) => {
+    setTransactions(prev => prev.filter(t => t.id !== id));
+  };
+
   const handleImportTransactions = (imported: Partial<Transaction>[]) => {
     const formatted: Transaction[] = imported.map((imp, idx) => ({
       id: `imp_${Date.now()}_${idx}`,
@@ -155,7 +159,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 font-sans antialiased selection:bg-emerald-500 selection:text-white pb-12">
+    <div className="min-h-screen bg-slate-100 text-slate-900 font-sans antialiased selection:bg-emerald-500 selection:text-white pb-12 overflow-x-hidden">
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -166,7 +170,7 @@ export default function App() {
         onRunTests={() => setActiveTab('audit_tests')}
       />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-6">
+      <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 mt-4 sm:mt-6">
         {activeTab === 'dashboard' && (
           <DashboardView
             transactions={transactions}
@@ -182,6 +186,7 @@ export default function App() {
             onOpenAddModal={() => { setEditingTransaction(null); setIsAddModalOpen(true); }}
             onOpenEditModal={(tx) => { setEditingTransaction(tx); setIsAddModalOpen(true); }}
             onReverseTransaction={handleReverseTransaction}
+            onDeleteTransaction={handleDeleteTransaction}
             onClearTransactions={handleClearTransactions}
           />
         )}
@@ -193,6 +198,7 @@ export default function App() {
             onOpenAddModal={() => { setEditingTransaction(null); setIsAddModalOpen(true); }}
             onOpenEditModal={(tx) => { setEditingTransaction(tx); setIsAddModalOpen(true); }}
             onReverseTransaction={handleReverseTransaction}
+            onDeleteTransaction={handleDeleteTransaction}
             onClearTransactions={handleClearTransactions}
           />
         )}
@@ -204,6 +210,7 @@ export default function App() {
             onOpenAddModal={() => { setEditingTransaction(null); setIsAddModalOpen(true); }}
             onOpenEditModal={(tx) => { setEditingTransaction(tx); setIsAddModalOpen(true); }}
             onReverseTransaction={handleReverseTransaction}
+            onDeleteTransaction={handleDeleteTransaction}
             onClearTransactions={handleClearTransactions}
           />
         )}
@@ -245,6 +252,7 @@ export default function App() {
         onClose={() => { setIsAddModalOpen(false); setEditingTransaction(null); }}
         onAddTransaction={handleAddTransaction}
         onUpdateTransaction={handleUpdateTransaction}
+        onDeleteTransaction={handleDeleteTransaction}
         transactions={transactions}
         editingTransaction={editingTransaction}
       />

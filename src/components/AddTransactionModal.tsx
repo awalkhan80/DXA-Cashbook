@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { Transaction, TransactionType } from '../types/accounting';
 import { calculateBalances } from '../utils/accountingEngine';
-import { PlusCircle, AlertTriangle, Edit3 } from 'lucide-react';
+import { PlusCircle, AlertTriangle, Edit3, Trash2, X } from 'lucide-react';
 
 interface AddTransactionModalProps {
   isOpen: boolean;
   onClose: () => void;
   onAddTransaction: (tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>) => void;
   onUpdateTransaction?: (id: string, updated: Partial<Transaction>) => void;
+  onDeleteTransaction?: (id: string) => void;
   transactions: Transaction[];
   editingTransaction?: Transaction | null;
 }
@@ -86,6 +87,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   onClose,
   onAddTransaction,
   onUpdateTransaction,
+  onDeleteTransaction,
   transactions,
   editingTransaction
 }) => {
@@ -97,9 +99,14 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [customCategory, setCustomCategory] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [allowNegative, setAllowNegative] = useState(false);
+  const [validationError, setValidationError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
+
+    setValidationError('');
+    setConfirmDelete(false);
 
     if (editingTransaction) {
       const txType = editingTransaction.type || 'expense';
@@ -108,10 +115,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
       setRegister(editingTransaction.register === 'ticket_counter' ? 'ticket_counter' : 'supermarket');
       setType(txType);
-      setAmount(String(editingTransaction.amount));
-      setDescription(editingTransaction.description);
-      setDate(editingTransaction.date);
-      setAllowNegative(false);
+      setAmount(editingTransaction.amount !== undefined && editingTransaction.amount !== null ? String(editingTransaction.amount) : '');
+      setDescription(editingTransaction.description || '');
+      setDate(editingTransaction.date || new Date().toISOString().split('T')[0]);
+      setAllowNegative(true);
 
       if (validOptions.includes(existingCat)) {
         setCategory(existingCat);
@@ -148,19 +155,49 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
   const balances = calculateBalances(transactions);
   const currentCash = register === 'ticket_counter' ? balances.ticketCounterCash : balances.supermarketCash;
-  const numAmount = Number(amount) || 0;
+  const numAmount = Number(String(amount).replace(/,/g, '.')) || 0;
 
+  // Adjust current register cash by reversing the original effect of editingTransaction (if posted & affecting this register)
   let effectiveCash = currentCash;
-  if (editingTransaction && (editingTransaction.type === 'expense' || editingTransaction.type === 'shortage' || editingTransaction.type === 'transfer')) {
-    effectiveCash += editingTransaction.amount;
+  if (editingTransaction && editingTransaction.status === 'posted') {
+    const oldAmt = editingTransaction.amount || 0;
+    const oldType = editingTransaction.type;
+    const isOutflow = oldType === 'expense' || oldType === 'shortage' || oldType === 'transfer';
+    const isInflow = oldType === 'receipt' || oldType === 'bank_withdrawal' || oldType === 'counter_collection' || oldType === 'surplus' || oldType === 'opening_balance';
+
+    if (editingTransaction.register === register) {
+      if (isOutflow) effectiveCash += oldAmt;
+      else if (isInflow) effectiveCash -= oldAmt;
+    } else if (oldType === 'transfer') {
+      effectiveCash -= oldAmt;
+    }
   }
 
   const willBeNegative = (type === 'expense' || type === 'shortage' || type === 'transfer') && (effectiveCash - numAmount < 0);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (numAmount <= 0) return;
-    if (willBeNegative && !allowNegative) return;
+    setValidationError('');
+
+    if (!Number.isFinite(numAmount) || numAmount <= 0) {
+      setValidationError('Please enter an amount greater than 0.');
+      return;
+    }
+
+    if (!date) {
+      setValidationError('Please select a transaction date.');
+      return;
+    }
+
+    if (category === CUSTOM_CATEGORY_VALUE && !customCategory.trim()) {
+      setValidationError('Please enter a custom accounting category.');
+      return;
+    }
+
+    if (!editingTransaction && willBeNegative && !allowNegative) {
+      setValidationError('Please tick "Explicitly approve negative balance" above to post this entry.');
+      return;
+    }
 
     const registerCash = register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash';
     let source = registerCash;
@@ -191,7 +228,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         sourceAccount: source,
         targetAccount: target,
         amount: numAmount,
-        description: description || `${resolvedCategory} entry`,
+        description: description.trim() || `${resolvedCategory} entry`,
         category: resolvedCategory,
         totalPaid: numAmount,
         vatStatus: 'no_vat',
@@ -206,7 +243,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         sourceAccount: source,
         targetAccount: target,
         amount: numAmount,
-        description: description || `${resolvedCategory} entry`,
+        description: description.trim() || `${resolvedCategory} entry`,
         category: resolvedCategory,
         vatStatus: 'no_vat',
         vatPercentage: 0,
@@ -219,32 +256,48 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     onClose();
   };
 
+  const handleConfirmDelete = () => {
+    if (editingTransaction && onDeleteTransaction) {
+      onDeleteTransaction(editingTransaction.id);
+      onClose();
+    }
+  };
+
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in duration-200">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-bold text-slate-900 flex items-center">
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] flex flex-col shadow-2xl border border-slate-200 animate-in fade-in zoom-in duration-200">
+        {/* Sticky Modal Header */}
+        <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-100 shrink-0">
+          <h3 className="text-base sm:text-lg font-bold text-slate-900 flex items-center">
             {editingTransaction ? (
               <span className="flex items-center">
-                <Edit3 className="w-5 h-5 mr-2 text-indigo-600" /> Edit Financial Transaction
+                <Edit3 className="w-5 h-5 mr-2 text-indigo-600 shrink-0" /> Edit Transaction
               </span>
             ) : (
               <span className="flex items-center">
-                <PlusCircle className="w-5 h-5 mr-2 text-emerald-600" /> Record Financial Transaction
+                <PlusCircle className="w-5 h-5 mr-2 text-emerald-600 shrink-0" /> Record Transaction
               </span>
             )}
           </h3>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-600 text-lg font-bold">&times;</button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 text-sm">
-          <div className="grid grid-cols-2 gap-3">
+        {/* Scrollable Form Body */}
+        <form id="transaction-modal-form" noValidate onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 text-sm">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Cash Register</label>
               <select
                 value={register}
                 onChange={(e) => setRegister(e.target.value as 'ticket_counter' | 'supermarket')}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               >
                 <option value="ticket_counter">Ticket Counter Cash</option>
                 <option value="supermarket">Supermarket Cash</option>
@@ -256,7 +309,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               <select
                 value={type}
                 onChange={(e) => handleTypeChange(e.target.value as TransactionType)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               >
                 <option value="expense">Expense</option>
                 <option value="receipt">Receipt / Sale</option>
@@ -270,33 +323,48 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Amount (AED)</label>
-            <input
-              type="number"
-              step="0.01"
-              placeholder="0.00"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              required
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Amount (AED)</label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0.01"
+                placeholder="0.00"
+                value={amount}
+                onChange={(e) => { setAmount(e.target.value); setValidationError(''); }}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Date</label>
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => { setDate(e.target.value); setValidationError(''); }}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+              />
+            </div>
           </div>
 
           {willBeNegative && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start space-x-2 text-amber-800 text-xs">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <span className="font-bold">Negative Balance Warning:</span> This transaction will result in a negative cash balance for the register.
-                <label className="flex items-center mt-2 font-semibold">
-                  <input
-                    type="checkbox"
-                    checked={allowNegative}
-                    onChange={(e) => setAllowNegative(e.target.checked)}
-                    className="mr-2 rounded border-amber-300 text-emerald-600"
-                  />
-                  Explicitly approve negative balance
-                </label>
+                <span className="font-bold">Negative Balance Warning:</span> Saving this entry puts the register cash balance at AED {(effectiveCash - numAmount).toFixed(2)}.
+                {!editingTransaction && (
+                  <label className="flex items-center mt-2 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowNegative}
+                      onChange={(e) => { setAllowNegative(e.target.checked); setValidationError(''); }}
+                      className="mr-2 w-4 h-4 rounded border-amber-300 text-emerald-600"
+                    />
+                    Explicitly approve negative balance
+                  </label>
+                )}
               </div>
             </div>
           )}
@@ -305,9 +373,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Accounting Category / Account</label>
             <select
               value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              required
-              className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+              onChange={(e) => { setCategory(e.target.value); setValidationError(''); }}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
             >
               {availableCategories.map((cat) => (
                 <option key={cat} value={cat}>{cat}</option>
@@ -320,22 +387,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                 type="text"
                 placeholder="Enter custom accounting category or account..."
                 value={customCategory}
-                onChange={(e) => setCustomCategory(e.target.value)}
-                required
-                className="mt-2 w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+                onChange={(e) => { setCustomCategory(e.target.value); setValidationError(''); }}
+                className="mt-2 w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               />
             )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Date</label>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              required
-              className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
-            />
           </div>
 
           <div>
@@ -345,27 +400,71 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               placeholder="Transaction description..."
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
             />
           </div>
 
-          <div className="pt-4 border-t border-slate-100 flex justify-end space-x-3">
+          {validationError && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-3.5 py-2.5 text-xs font-semibold">
+              {validationError}
+            </div>
+          )}
+
+          {confirmDelete && editingTransaction && (
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 space-y-2">
+              <div className="font-bold">Delete this entry permanently?</div>
+              <div className="flex items-center justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium"
+                >
+                  Keep Entry
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDelete}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold"
+                >
+                  Yes, Delete Entry
+                </button>
+              </div>
+            </div>
+          )}
+        </form>
+
+        {/* Sticky Modal Footer */}
+        <div className="px-4 sm:px-6 py-3.5 border-t border-slate-100 bg-slate-50/70 sm:rounded-b-2xl flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div>
+            {editingTransaction && onDeleteTransaction && !confirmDelete && (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center px-3 py-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 font-semibold text-xs sm:text-sm hover:bg-rose-100 transition"
+              >
+                <Trash2 className="w-4 h-4 mr-1.5" />
+                Delete
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center space-x-2 ml-auto">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-medium hover:bg-slate-200"
+              className="px-4 py-2 rounded-xl bg-slate-200/70 text-slate-700 font-medium text-xs sm:text-sm hover:bg-slate-200 transition"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={willBeNegative && !allowNegative}
-              className="px-5 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-500 disabled:opacity-50"
+              form="transaction-modal-form"
+              className="px-5 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs sm:text-sm hover:bg-emerald-500 shadow-sm transition"
             >
               {editingTransaction ? 'Save Changes' : 'Post Transaction'}
             </button>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   );

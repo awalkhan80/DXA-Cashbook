@@ -14,10 +14,10 @@ export const PWAInstallButton: React.FC = () => {
     return (
       <button
         onClick={install}
-        className="inline-flex items-center px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm transition shadow-sm"
+        className="inline-flex items-center px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs sm:text-sm transition shadow-sm"
       >
-        <Download className="w-4 h-4 mr-1.5" />
-        <span>Install App</span>
+        <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1 sm:mr-1.5" />
+        <span>Install</span>
       </button>
     );
   }
@@ -26,15 +26,16 @@ export const PWAInstallButton: React.FC = () => {
     <div>
       <button
         onClick={() => setShowGuideModal(true)}
-        className="inline-flex items-center px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 font-medium text-xs sm:text-sm border border-emerald-500/30 transition"
+        className="inline-flex items-center px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 font-medium text-xs sm:text-sm border border-emerald-500/30 transition"
       >
-        <Smartphone className="w-4 h-4 mr-1.5" />
-        <span>{isIOS ? 'Install on iOS' : 'Install on Android'}</span>
+        <Smartphone className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1 sm:mr-1.5" />
+        <span className="sm:hidden">Install</span>
+        <span className="hidden sm:inline">{isIOS ? 'Install on iOS' : 'Install on Android'}</span>
       </button>
 
       {showGuideModal && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 text-slate-900">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 text-slate-900">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-slate-200">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center space-x-2.5">
                 <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
