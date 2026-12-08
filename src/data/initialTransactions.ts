@@ -128,7 +128,7 @@ export const INITIAL_TRANSACTIONS: Transaction[] = [
   buildTicketTx('tc_pay_54', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Buggy Station Maintenance', 1225, 'Electricity Installation Charges', 'Buggy Station Maintenance'),
   buildTicketTx('tc_pay_55', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Buggy Damage Charges', 950, 'Buggy Damage Charges', 'Buggy Damage Charges'),
 
-  // Supermarket Receipts (Opening Balance + 01-Dec-26 to 06-Dec-26) — Total: 791.50
+  // Supermarket Receipts (Opening Balance + 01-Dec-26 to 07-Dec-26) — Total: 866.50
   buildSuperTx('sm_rec_01', '2026-11-01', 'opening_balance', 'Opening Balance Equity', 'Supermarket Cash', 109, 'Opening Petty Cash Balance', 'Opening Balance'),
   buildSuperTx('sm_rec_02', '2026-12-01', 'counter_collection', 'Café Collections', 'Supermarket Cash', 80, 'Café Counter Collection', 'Counter Collections — Café'),
   buildSuperTx('sm_rec_03', '2026-12-01', 'counter_collection', 'Photo Studio Collections', 'Supermarket Cash', 50, 'Photo Studio Collection', 'Counter Collections — Photo Studio'),
@@ -144,6 +144,8 @@ export const INITIAL_TRANSACTIONS: Transaction[] = [
   buildSuperTx('sm_rec_13', '2026-12-05', 'counter_collection', 'Photo Studio Collections', 'Supermarket Cash', 80, 'Photo Studio Collection', 'Counter Collections — Photo Studio'),
   buildSuperTx('sm_rec_14', '2026-12-05', 'counter_collection', 'Popcorn Collections', 'Supermarket Cash', 45, 'Popcorn Counter Collection', 'Counter Collections — Popcorn'),
   buildSuperTx('sm_rec_15', '2026-12-06', 'counter_collection', 'Café Collections', 'Supermarket Cash', 50, 'Café Counter Collection', 'Counter Collections — Café'),
+  buildSuperTx('sm_rec_16', '2026-12-07', 'counter_collection', 'Café Collections', 'Supermarket Cash', 25, 'Café Counter Collection', 'Counter Collections — Café'),
+  buildSuperTx('sm_rec_17', '2026-12-07', 'counter_collection', 'Photo Studio Collections', 'Supermarket Cash', 50, 'Photo Studio Collection', 'Counter Collections — Photo Studio'),
 
   // Supermarket Payments (01-Dec-26 to 03-Dec-26) — Total: 781.00
   buildSuperTx('sm_pay_01', '2026-12-01', 'expense', 'Supermarket Cash', 'Supermarket Petty Cash', 500, 'Petty Cash to Supermarket Total 1000 Extra Pay from here', 'Supermarket Petty Cash'),

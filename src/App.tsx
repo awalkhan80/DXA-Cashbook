@@ -17,6 +17,7 @@ import { INITIAL_TRANSACTIONS } from './data/initialTransactions';
 
 const STORAGE_KEY = 'cashledger_transactions_v10';
 const TC_UPDATE_FLAG = 'cashledger_tc_updated_v11';
+const SM_UPDATE_FLAG = 'cashledger_sm_updated_v12';
 const LEGACY_KEYS = [
   'cashledger_transactions_v1',
   'cashledger_transactions_v2',
@@ -40,15 +41,24 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed: Transaction[] = JSON.parse(saved);
-        if (!localStorage.getItem(TC_UPDATE_FLAG) && Array.isArray(parsed)) {
-          localStorage.setItem(TC_UPDATE_FLAG, '1');
-          const updatedTicketCounter = INITIAL_TRANSACTIONS.filter(t => t.register === 'ticket_counter');
-          const existingOtherRegisters = parsed.filter(t => t && t.register !== 'ticket_counter');
-          return [...updatedTicketCounter, ...existingOtherRegisters];
+        if (Array.isArray(parsed)) {
+          let result = parsed;
+          if (!localStorage.getItem(TC_UPDATE_FLAG)) {
+            localStorage.setItem(TC_UPDATE_FLAG, '1');
+            const updatedTC = INITIAL_TRANSACTIONS.filter(t => t.register === 'ticket_counter');
+            result = [...updatedTC, ...result.filter(t => t && t.register !== 'ticket_counter')];
+          }
+          if (!localStorage.getItem(SM_UPDATE_FLAG)) {
+            localStorage.setItem(SM_UPDATE_FLAG, '1');
+            const updatedSM = INITIAL_TRANSACTIONS.filter(t => t.register === 'supermarket');
+            result = [...result.filter(t => t && t.register !== 'supermarket'), ...updatedSM];
+          }
+          return result;
         }
         return parsed;
       }
       localStorage.setItem(TC_UPDATE_FLAG, '1');
+      localStorage.setItem(SM_UPDATE_FLAG, '1');
     } catch (e) {
       console.error('Error loading saved transactions:', e);
     }
