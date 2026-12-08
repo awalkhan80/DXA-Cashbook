@@ -31,7 +31,8 @@ import {
 } from './services/firestoreLedger';
 
 const STORAGE_KEY = 'cashledger_transactions_v10';
-const TC_UPDATE_FLAG = 'cashledger_tc_updated_v11';
+const TC_UPDATE_FLAG = 'cashledger_tc_updated_v13';
+const TC_CLOUD_UPDATE_FLAG = 'cashledger_tc_cloud_updated_v13';
 const SM_UPDATE_FLAG = 'cashledger_sm_updated_v12';
 const LEGACY_KEYS = [
   'cashledger_transactions_v1',
@@ -197,6 +198,14 @@ export default function App() {
     await signOut(auth);
   }, []);
 
+  const [tcCloudUpdated, setTcCloudUpdated] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem(TC_CLOUD_UPDATE_FLAG));
+    } catch {
+      return false;
+    }
+  });
+
   const handleSyncLocalLedgerToCloud = useCallback(async () => {
     if (!uid || !accountReady) return;
     const sourceToUpload = localTransactions.length > 0 ? localTransactions : INITIAL_TRANSACTIONS;
@@ -204,6 +213,12 @@ export default function App() {
     try {
       await batchSaveTransactionsToFirestore(uid, sourceToUpload, !seededDefaultLedger);
       setSeededDefaultLedger(true);
+      try {
+        localStorage.setItem(TC_CLOUD_UPDATE_FLAG, '1');
+      } catch {
+        // Ignore storage errors
+      }
+      setTcCloudUpdated(true);
       setSyncMessage(`Saved ${sourceToUpload.length} entries to Cloud Database.`);
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -212,8 +227,42 @@ export default function App() {
     }
   }, [uid, accountReady, localTransactions, seededDefaultLedger]);
 
+  const handleReplaceTicketCounterInCloud = useCallback(async () => {
+    if (!uid || !accountReady) return;
+    const oldCloudTcIds = cloudTransactions
+      .filter((t) => t.register === 'ticket_counter')
+      .map((t) => t.id);
+    const updatedTcEntries = INITIAL_TRANSACTIONS.filter((t) => t.register === 'ticket_counter');
+    setIsCloudBusy(true);
+    try {
+      if (oldCloudTcIds.length > 0) {
+        await batchDeleteTransactionsInFirestore(uid, oldCloudTcIds);
+      }
+      await batchSaveTransactionsToFirestore(uid, updatedTcEntries, false);
+      try {
+        localStorage.setItem(TC_CLOUD_UPDATE_FLAG, '1');
+      } catch {
+        // Ignore storage errors
+      }
+      setTcCloudUpdated(true);
+      setSyncMessage(
+        `Replaced all old Ticket Counter entries with ${updatedTcEntries.length} updated Dec 1–8 entries (+799.89 AED balance).`
+      );
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, [uid, accountReady, cloudTransactions]);
+
   // Active dataset: Cloud Firestore when signed in & synced, otherwise local cache
   const transactions = user && cloudSyncedOnce ? cloudTransactions : localTransactions;
+
+  const cloudHasOutdatedTicketCounter =
+    Boolean(user && accountReady && cloudSyncedOnce) &&
+    !tcCloudUpdated &&
+    cloudTransactions.some((t) => t.register === 'ticket_counter') &&
+    !cloudTransactions.some((t) => t.id === 'tc_pay_68');
 
   const handleClearTransactions = async (targetRegister: 'ticket_counter' | 'supermarket' | 'all') => {
     const idsToDelete = transactions
@@ -506,6 +555,37 @@ export default function App() {
             >
               <LogIn className="w-4 h-4 mr-1.5" />
               Sign In with Google
+            </button>
+          </div>
+        )}
+
+        {cloudHasOutdatedTicketCounter && (
+          <div className="bg-amber-950 text-white rounded-2xl p-4 sm:p-5 border border-amber-700 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
+                <CloudUpload className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Updated Dec 1–8 Ticket Counter Data Ready (+799.89 AED Positive Balance)
+                </h3>
+                <p className="text-xs text-amber-200">
+                  Your Cloud Database still has the previous Dec 1–7 Ticket Counter entries (-436.66 AED). Tap to remove all old Ticket Counter entries and load the 88 updated entries while keeping Supermarket intact.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isCloudBusy}
+              onClick={handleReplaceTicketCounterInCloud}
+              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-xs sm:text-sm transition shrink-0"
+            >
+              {isCloudBusy ? (
+                <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+              ) : (
+                <CloudUpload className="w-4 h-4 mr-1.5" />
+              )}
+              Update Cloud Ticket Counter
             </button>
           </div>
         )}
