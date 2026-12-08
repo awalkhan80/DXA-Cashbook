@@ -1,0 +1,112 @@
+/**
+ * Phase 0 Adversarial Security Test Suite ("Dirty Dozen")
+ * Verifies CashLedger Pro Firestore rules reject identity spoofing, shadow updates,
+ * terminal-state resurrection, timestamp tampering, and oversized payloads.
+ */
+
+export const DIRTY_DOZEN_CASES = [
+  {
+    name: '01. Cross-User Create Spoof',
+    actor: { uid: 'userB', email_verified: true },
+    operation: 'create',
+    path: '/users/userA/transactions/tx_01',
+    payload: { id: 'tx_01', ownerId: 'userA', amount: 100 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '02. OwnerId Impersonation in Own Subcollection',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'create',
+    path: '/users/userA/transactions/tx_02',
+    payload: { id: 'tx_02', ownerId: 'userB', amount: 100 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '03. Unverified Email Bypass',
+    actor: { uid: 'userA', email_verified: false },
+    operation: 'create',
+    path: '/users/userA/transactions/tx_03',
+    payload: { id: 'tx_03', ownerId: 'userA', amount: 100 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '04. Shadow Ghost Field Injection',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'create',
+    path: '/users/userA/transactions/tx_04',
+    payload: { id: 'tx_04', ownerId: 'userA', isVerified: true, role: 'admin' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '05. Path Variable ID Poisoning',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'create',
+    path: '/users/userA/transactions/bad.id$slash',
+    payload: { id: 'bad.id$slash', ownerId: 'userA', amount: 50 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '06. Oversized Description Payload (> 300 chars)',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'create',
+    path: '/users/userA/transactions/tx_06',
+    payload: { id: 'tx_06', ownerId: 'userA', description: 'X'.repeat(500) },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '07. Unbounded JournalEntries Array (> 10)',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'create',
+    path: '/users/userA/transactions/tx_07',
+    payload: {
+      id: 'tx_07',
+      ownerId: 'userA',
+      journalEntries: Array.from({ length: 15 }, () => ({
+        debitAccount: 'Cash',
+        creditAccount: 'Revenue',
+        amount: 10,
+      })),
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '08. Backdated Client Timestamp',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'create',
+    path: '/users/userA/transactions/tx_08',
+    payload: { id: 'tx_08', ownerId: 'userA', createdAt: '2020-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '09. Terminal State Resurrection (reversed -> posted)',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'update',
+    path: '/users/userA/transactions/tx_reversed',
+    payload: { status: 'posted' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Immortal Field Mutation (ownerId / createdAt)',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'update',
+    path: '/users/userA/transactions/tx_posted',
+    payload: { ownerId: 'userB', amount: 250 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Seed Sentinel Reset (true -> false)',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'update',
+    path: '/users/userA',
+    payload: { seededDefaultLedger: false },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Blanket Users List / Cross-User List Scraping',
+    actor: { uid: 'userA', email_verified: true },
+    operation: 'list',
+    path: '/users',
+    payload: null,
+    expected: 'PERMISSION_DENIED',
+  },
+] as const;

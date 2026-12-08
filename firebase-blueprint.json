@@ -1,0 +1,230 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user ledger account and seeding state sentinel (contains no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seededDefaultLedger": {
+          "type": "boolean",
+          "description": "Sentinel flag guarding one-time upload of initial Desert Extreme Adventure ledger."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp recorded at account creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated when seeding sentinel toggles."
+        }
+      },
+      "required": [
+        "uid",
+        "seededDefaultLedger",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Double-entry cashbook transaction belonging to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Transaction identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "ISO timestamp string when entry was recorded.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "date": {
+          "type": "string",
+          "description": "Transaction accounting date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "register": {
+          "type": "string",
+          "description": "Target cashbook register.",
+          "enum": ["ticket_counter", "supermarket", "general"]
+        },
+        "type": {
+          "type": "string",
+          "description": "Double-entry transaction classification.",
+          "enum": [
+            "receipt",
+            "expense",
+            "bank_withdrawal",
+            "counter_collection",
+            "transfer",
+            "opening_balance",
+            "shortage",
+            "surplus",
+            "reversal"
+          ]
+        },
+        "sourceAccount": {
+          "type": "string",
+          "description": "Credit/source account name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "targetAccount": {
+          "type": "string",
+          "description": "Debit/destination account name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number",
+          "description": "Primary ledger amount in AED."
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable entry description.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "category": {
+          "type": "string",
+          "description": "Accounting category label.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "vatStatus": {
+          "type": "string",
+          "description": "UAE VAT classification.",
+          "enum": ["included", "excluded", "no_vat", "unknown"]
+        },
+        "vatPercentage": {
+          "type": "number",
+          "description": "VAT percentage (0 to 100)."
+        },
+        "vatAmount": {
+          "type": "number",
+          "description": "Calculated VAT amount in AED."
+        },
+        "totalPaid": {
+          "type": "number",
+          "description": "Total cash paid or received including VAT."
+        },
+        "supplierName": {
+          "type": "string",
+          "description": "Optional supplier or vendor name.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "description": "Optional receipt or invoice reference.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "referenceId": {
+          "type": "string",
+          "description": "Optional cross-reference identifier.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "description": "Posting lifecycle state (reversed is terminal).",
+          "enum": ["posted", "reversed"]
+        },
+        "journalEntries": {
+          "type": "array",
+          "description": "Double-entry debit/credit lines (1 to 10 lines)."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Origin label or operator name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "isDuplicate": {
+          "type": "boolean",
+          "description": "Optional duplicate detection marker."
+        },
+        "originalTransactionId": {
+          "type": "string",
+          "description": "Optional linked original transaction ID.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "history": {
+          "type": "array",
+          "description": "Bounded audit change log (up to 30 entries)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "timestamp",
+        "date",
+        "register",
+        "type",
+        "sourceAccount",
+        "targetAccount",
+        "amount",
+        "description",
+        "category",
+        "vatStatus",
+        "vatPercentage",
+        "vatAmount",
+        "totalPaid",
+        "status",
+        "journalEntries",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "User account sentinel document owning private cashbook subcollections."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": {
+        "$ref": "#/entities/Transaction"
+      },
+      "description": "Double-entry cashbook transactions owned by the user."
+    }
+  }
+}

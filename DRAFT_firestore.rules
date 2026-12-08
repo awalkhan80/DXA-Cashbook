@@ -1,0 +1,316 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4 Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Phase 3: Global Security Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'seededDefaultLedger', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'seededDefaultLedger', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.seededDefaultLedger is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJournalEntryLine(entry) {
+      return entry is map
+        && entry.keys().hasAll(['debitAccount', 'creditAccount', 'amount'])
+        && entry.keys().hasOnly(['debitAccount', 'creditAccount', 'amount'])
+        && entry.debitAccount is string
+        && entry.debitAccount.size() >= 1
+        && entry.debitAccount.size() <= 120
+        && entry.creditAccount is string
+        && entry.creditAccount.size() >= 1
+        && entry.creditAccount.size() <= 120
+        && entry.amount is number
+        && entry.amount >= -100000000
+        && entry.amount <= 100000000;
+    }
+
+    function isValidHistoryItem(item) {
+      return item is map
+        && item.keys().hasAll(['timestamp', 'action', 'changes'])
+        && item.keys().hasOnly(['timestamp', 'action', 'changes'])
+        && item.timestamp is string
+        && item.timestamp.size() >= 1
+        && item.timestamp.size() <= 64
+        && item.action is string
+        && item.action.size() >= 1
+        && item.action.size() <= 40
+        && item.changes is string
+        && item.changes.size() >= 1
+        && item.changes.size() <= 300;
+    }
+
+    function isValidTransaction(data, userId, transactionId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'timestamp',
+          'date',
+          'register',
+          'type',
+          'sourceAccount',
+          'targetAccount',
+          'amount',
+          'description',
+          'category',
+          'vatStatus',
+          'vatPercentage',
+          'vatAmount',
+          'totalPaid',
+          'status',
+          'journalEntries',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'timestamp',
+          'date',
+          'register',
+          'type',
+          'sourceAccount',
+          'targetAccount',
+          'amount',
+          'description',
+          'category',
+          'vatStatus',
+          'vatPercentage',
+          'vatAmount',
+          'totalPaid',
+          'status',
+          'journalEntries',
+          'createdBy',
+          'createdAt',
+          'updatedAt',
+          'supplierName',
+          'invoiceNumber',
+          'referenceId',
+          'isDuplicate',
+          'originalTransactionId',
+          'history'
+        ])
+        && isValidId(data.id)
+        && data.id == transactionId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.timestamp is string
+        && data.timestamp.size() >= 1
+        && data.timestamp.size() <= 64
+        && isValidDateStr(data.date)
+        && data.register in ['ticket_counter', 'supermarket', 'general']
+        && data.type in [
+          'receipt',
+          'expense',
+          'bank_withdrawal',
+          'counter_collection',
+          'transfer',
+          'opening_balance',
+          'shortage',
+          'surplus',
+          'reversal'
+        ]
+        && data.sourceAccount is string
+        && data.sourceAccount.size() >= 1
+        && data.sourceAccount.size() <= 120
+        && data.targetAccount is string
+        && data.targetAccount.size() >= 1
+        && data.targetAccount.size() <= 120
+        && data.amount is number
+        && data.amount >= -100000000
+        && data.amount <= 100000000
+        && data.description is string
+        && data.description.size() >= 1
+        && data.description.size() <= 300
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 120
+        && data.vatStatus in ['included', 'excluded', 'no_vat', 'unknown']
+        && data.vatPercentage is number
+        && data.vatPercentage >= 0
+        && data.vatPercentage <= 100
+        && data.vatAmount is number
+        && data.vatAmount >= 0
+        && data.vatAmount <= 100000000
+        && data.totalPaid is number
+        && data.totalPaid >= -100000000
+        && data.totalPaid <= 100000000
+        && data.status in ['posted', 'reversed']
+        && data.journalEntries is list
+        && data.journalEntries.size() >= 1
+        && data.journalEntries.size() <= 10
+        && isValidJournalEntryLine(data.journalEntries[0])
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 120))
+        && (!('invoiceNumber' in data) || (data.invoiceNumber is string && data.invoiceNumber.size() <= 80))
+        && (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 80))
+        && (!('isDuplicate' in data) || (data.isDuplicate is bool))
+        && (!('originalTransactionId' in data) || (data.originalTransactionId is string && data.originalTransactionId.size() <= 128))
+        && (!('history' in data) || (
+          data.history is list
+          && data.history.size() <= 30
+          && (data.history.size() == 0 || isValidHistoryItem(data.history[0]))
+        ));
+    }
+
+    function hasActiveParentAccount(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // --- Collection: /users/{userId} (No PII, Owner-only Sentinel Doc) ---
+    match /users/{userId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && (resource == null || existing().uid == request.auth.uid);
+
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && isOwner(userId)
+        && incoming().seededDefaultLedger == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && isOwner(userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().seededDefaultLedger == false
+        && incoming().seededDefaultLedger == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seededDefaultLedger', 'updatedAt']);
+
+      allow delete: if false;
+
+      // --- Subcollection: /users/{userId}/transactions/{transactionId} ---
+      match /transactions/{transactionId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && isOwner(userId)
+          && (resource == null || existing().ownerId == request.auth.uid)
+          && hasActiveParentAccount(userId);
+
+        allow list: if isSignedIn()
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId, transactionId)
+          && isOwner(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().status == 'posted'
+          && hasActiveParentAccount(userId);
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId, transactionId)
+          && isOwner(userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().timestamp == existing().timestamp
+          && incoming().createdBy == existing().createdBy
+          && incoming().updatedAt == request.time
+          && existing().status == 'posted'
+          && hasActiveParentAccount(userId)
+          && (
+            // Action 1: Edit Posted Transaction
+            (
+              incoming().status == 'posted'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'date',
+                'register',
+                'type',
+                'sourceAccount',
+                'targetAccount',
+                'amount',
+                'description',
+                'category',
+                'vatStatus',
+                'vatPercentage',
+                'vatAmount',
+                'totalPaid',
+                'supplierName',
+                'invoiceNumber',
+                'referenceId',
+                'journalEntries',
+                'history',
+                'updatedAt'
+              ])
+            )
+            ||
+            // Action 2: Reverse Posted Transaction (Terminal State Transition)
+            (
+              incoming().status == 'reversed'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'history',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && hasActiveParentAccount(userId);
+      }
+    }
+  }
+}
