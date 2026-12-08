@@ -241,30 +241,47 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="flex md:hidden items-center gap-1.5">
               {authReady &&
                 (user ? (
-                  <button
-                    type="button"
-                    onClick={onSignOut}
-                    title={`Signed in as ${user.email || user.displayName || 'Account'} — Tap to Sign Out`}
-                    className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-medium"
-                  >
-                    {isCloudBusy ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <Cloud className="w-3 h-3" />
-                    )}
-                    <span className="max-w-[72px] truncate">
-                      {user.displayName?.split(' ')[0] || 'Cloud'}
-                    </span>
-                    <LogOut className="w-3 h-3 text-slate-400" />
-                  </button>
+                  user.isAnonymous ? (
+                    <button
+                      type="button"
+                      onClick={onSignIn}
+                      title="Auto-connected to Cloud DB — Tap to optionally link Google Account for cross-device sync"
+                      className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-medium"
+                    >
+                      {isCloudBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Cloud className="w-3 h-3" />
+                      )}
+                      <span>Cloud Auto</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onSignOut}
+                      title={`Signed in as ${user.email || user.displayName || 'Account'} — Tap to Sign Out`}
+                      className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-medium"
+                    >
+                      {isCloudBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Cloud className="w-3 h-3" />
+                      )}
+                      <span className="max-w-[72px] truncate">
+                        {user.displayName?.split(' ')[0] || 'Cloud'}
+                      </span>
+                      <LogOut className="w-3 h-3 text-slate-400" />
+                    </button>
+                  )
                 ) : (
                   <button
                     type="button"
                     onClick={onSignIn}
-                    className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-semibold transition"
+                    title="Optional: connect Google Account for cross-device sync"
+                    className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-medium transition"
                   >
-                    <LogIn className="w-3 h-3" />
-                    <span>Sign In</span>
+                    <Cloud className="w-3 h-3 text-blue-400" />
+                    <span>Cloud</span>
                   </button>
                 ))}
               <div className="flex items-center text-[11px] px-2 py-1 rounded-md bg-slate-800/80 border border-slate-700/80">
@@ -307,34 +324,51 @@ export const Navbar: React.FC<NavbarProps> = ({
 
               {authReady &&
                 (user ? (
-                  <div className="flex items-center space-x-2 pl-2 border-l border-slate-800">
-                    <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 font-medium">
+                  user.isAnonymous ? (
+                    <button
+                      type="button"
+                      onClick={onSignIn}
+                      title="Automatically connected to Firestore Cloud DB. Click to optionally link a Google Account for multi-device sync."
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs text-emerald-300 font-medium transition"
+                    >
                       {isCloudBusy ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <Cloud className="w-3.5 h-3.5" />
                       )}
-                      <span className="max-w-[110px] truncate">
-                        {user.displayName || user.email || 'Cloud DB'}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onSignOut}
-                      title="Sign out"
-                      className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
-                    >
-                      <LogOut className="w-4 h-4" />
+                      <span>Cloud Auto</span>
                     </button>
-                  </div>
+                  ) : (
+                    <div className="flex items-center space-x-2 pl-2 border-l border-slate-800">
+                      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 font-medium">
+                        {isCloudBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Cloud className="w-3.5 h-3.5" />
+                        )}
+                        <span className="max-w-[110px] truncate">
+                          {user.displayName || user.email || 'Cloud DB'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onSignOut}
+                        title="Sign out"
+                        className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
+                      >
+                        <LogOut className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )
                 ) : (
                   <button
                     type="button"
                     onClick={onSignIn}
-                    className="inline-flex items-center px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm transition shadow-sm"
+                    title="Optional: link Google Account for cross-device sync"
+                    className="inline-flex items-center px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-sm border border-slate-700 transition"
                   >
-                    <LogIn className="w-4 h-4 mr-1.5" />
-                    Sign In
+                    <LogIn className="w-4 h-4 mr-1.5 text-blue-400" />
+                    Google Sync
                   </button>
                 ))}
 

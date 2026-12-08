@@ -22,8 +22,8 @@ export const DIRTY_DOZEN_CASES = [
     expected: 'PERMISSION_DENIED',
   },
   {
-    name: '03. Unverified Email Bypass',
-    actor: { uid: 'userA', email_verified: false },
+    name: '03. Unverified Non-Anonymous Email Bypass',
+    actor: { uid: 'userA', email_verified: false, firebase: { sign_in_provider: 'password' } },
     operation: 'create',
     path: '/users/userA/transactions/tx_03',
     payload: { id: 'tx_03', ownerId: 'userA', amount: 100 },

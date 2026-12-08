@@ -1,6 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { Cloud, CloudUpload, Loader2, LogIn, CheckCircle2, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  linkWithPopup,
+  onAuthStateChanged,
+  signInAnonymously,
+  signInWithPopup,
+  signOut,
+  User,
+} from 'firebase/auth';
+import { CloudUpload, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Transaction } from './types/accounting';
 import { generateJournalEntries, exportToExcel } from './utils/accountingEngine';
 import { Navbar } from './components/Navbar';
@@ -118,7 +125,9 @@ export default function App() {
     }
   }, [localTransactions]);
 
-  // Firebase Auth listener
+  const autoAuthAttemptedRef = useRef(false);
+
+  // Firebase Auth listener with silent automatic anonymous connection
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
@@ -128,6 +137,19 @@ export default function App() {
         setCloudTransactions([]);
         setCloudSyncedOnce(false);
         setSeededDefaultLedger(true);
+
+        if (!autoAuthAttemptedRef.current) {
+          autoAuthAttemptedRef.current = true;
+          void signInAnonymously(auth).catch((err) => {
+            const code = (err as { code?: string })?.code || '';
+            if (
+              code !== 'auth/operation-not-allowed' &&
+              code !== 'auth/admin-restricted-operation'
+            ) {
+              console.warn('Auto cloud auth skipped:', code || err);
+            }
+          });
+        }
       }
     });
     return unsubscribe;
@@ -183,12 +205,33 @@ export default function App() {
   const handleSignIn = useCallback(async () => {
     setAuthNotice(null);
     try {
+      if (auth.currentUser && auth.currentUser.isAnonymous) {
+        try {
+          await linkWithPopup(auth.currentUser, googleProvider);
+          setSyncMessage('Linked your Google Account for cross-device Cloud sync.');
+          return;
+        } catch (linkErr) {
+          const linkCode = (linkErr as { code?: string })?.code || '';
+          if (linkCode !== 'auth/credential-already-in-use') {
+            throw linkErr;
+          }
+        }
+      }
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthNotice(msg);
+      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+        return;
       }
+      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthNotice(
+          `Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains to enable Google Sign-In here (or enable Anonymous sign-in for automatic zero-login sync).`
+        );
+        return;
+      }
+      setAuthNotice(msg);
     }
   }, []);
 
@@ -255,8 +298,11 @@ export default function App() {
     }
   }, [uid, accountReady, cloudTransactions]);
 
-  // Active dataset: Cloud Firestore when signed in & synced, otherwise local cache
-  const transactions = user && cloudSyncedOnce ? cloudTransactions : localTransactions;
+  // Active dataset: Cloud Firestore once cloud data exists or initial ledger is marked seeded; otherwise local ledger
+  const transactions =
+    user && cloudSyncedOnce && (cloudTransactions.length > 0 || seededDefaultLedger)
+      ? cloudTransactions
+      : localTransactions;
 
   const cloudHasOutdatedTicketCounter =
     Boolean(user && accountReady && cloudSyncedOnce) &&
@@ -528,33 +574,19 @@ export default function App() {
       />
 
       <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 mt-4 sm:mt-6 space-y-4">
-        {/* Cloud Database Connection / Sync Banners */}
-        {authReady && !user && (
-          <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 border border-slate-800 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center shrink-0">
-                <Cloud className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white">Connect Google Account to Save to Cloud Database</h3>
-                <p className="text-xs text-slate-300">
-                  Sign in once so every entry you add, edit, or delete saves securely in Firestore across devices.
-                </p>
-                {authNotice && (
-                  <p className="text-xs text-amber-300 mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{authNotice}</span>
-                  </p>
-                )}
-              </div>
+        {/* Dismissible Cloud Auth notice shown only if user manually triggers Google Sync and hits an error */}
+        {authNotice && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs sm:text-sm flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{authNotice}</span>
             </div>
             <button
               type="button"
-              onClick={handleSignIn}
-              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs sm:text-sm transition shrink-0"
+              onClick={() => setAuthNotice(null)}
+              className="text-xs font-semibold text-amber-800 hover:underline shrink-0"
             >
-              <LogIn className="w-4 h-4 mr-1.5" />
-              Sign In with Google
+              Dismiss
             </button>
           </div>
         )}
