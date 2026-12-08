@@ -16,6 +16,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { INITIAL_TRANSACTIONS } from './data/initialTransactions';
 
 const STORAGE_KEY = 'cashledger_transactions_v10';
+const TC_UPDATE_FLAG = 'cashledger_tc_updated_v11';
 const LEGACY_KEYS = [
   'cashledger_transactions_v1',
   'cashledger_transactions_v2',
@@ -38,8 +39,16 @@ export default function App() {
       LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return JSON.parse(saved);
+        const parsed: Transaction[] = JSON.parse(saved);
+        if (!localStorage.getItem(TC_UPDATE_FLAG) && Array.isArray(parsed)) {
+          localStorage.setItem(TC_UPDATE_FLAG, '1');
+          const updatedTicketCounter = INITIAL_TRANSACTIONS.filter(t => t.register === 'ticket_counter');
+          const existingOtherRegisters = parsed.filter(t => t && t.register !== 'ticket_counter');
+          return [...updatedTicketCounter, ...existingOtherRegisters];
+        }
+        return parsed;
       }
+      localStorage.setItem(TC_UPDATE_FLAG, '1');
     } catch (e) {
       console.error('Error loading saved transactions:', e);
     }

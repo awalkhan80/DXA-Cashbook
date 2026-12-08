@@ -55,9 +55,8 @@ const buildSuperTx = (
 ) => buildTx(id, date, 'supermarket', type, sourceAccount, targetAccount, amount, description, category, 'Supermarket Ledger');
 
 export const INITIAL_TRANSACTIONS: Transaction[] = [
-  // Ticket Counter Receipts (BALANCE C/F + 01-Dec-26 to 06-Dec-26)
-  buildTicketTx('tc_rec_00', '2026-11-01', 'shortage', 'Ticket Counter Cash', 'Ticket Counter Cash', 10743.25, 'BALANCE C/F', 'Balance Carried Forward'),
-  buildTicketTx('tc_rec_01', '2026-12-01', 'bank_withdrawal', 'Bank Account', 'Ticket Counter Cash', 146.35, 'Cash withdrawal from Bank', 'Bank Withdrawal'),
+  // Ticket Counter Receipts (01-Dec-26 to 07-Dec-26) — Total: 96,960.35
+  buildTicketTx('tc_rec_01', '2026-12-01', 'opening_balance', 'Opening Balance Equity', 'Ticket Counter Cash', 146.35, 'BALANCE C/F', 'Opening Balance'),
   buildTicketTx('tc_rec_02', '2026-12-01', 'bank_withdrawal', 'Bank Account', 'Ticket Counter Cash', 9700, 'Cash withdrawal from Bank', 'Bank Withdrawal'),
   buildTicketTx('tc_rec_03', '2026-12-01', 'receipt', 'Foreign Exchange Surplus', 'Ticket Counter Cash', 14, 'Access Amount from Euro Exchange', 'Foreign Exchange Surplus'),
   buildTicketTx('tc_rec_04', '2026-12-02', 'receipt', 'Buggy Rent Revenue', 'Ticket Counter Cash', 6632, 'Received from Buggy Rent amount', 'Buggy Rent Revenue'),
@@ -68,10 +67,11 @@ export const INITIAL_TRANSACTIONS: Transaction[] = [
   buildTicketTx('tc_rec_09', '2026-12-05', 'receipt', 'Buggy Rent Revenue', 'Ticket Counter Cash', 368, 'Used from Buggy Rent', 'Buggy Rent Revenue'),
   buildTicketTx('tc_rec_10', '2026-12-05', 'receipt', 'Owner Capital Injection', 'Ticket Counter Cash', 29500, 'Tripa Capital Contribution :', 'Owner Capital Injection'),
   buildTicketTx('tc_rec_11', '2026-12-05', 'receipt', 'Owner Capital Injection', 'Ticket Counter Cash', 8000, 'Capital from Arfan bhai:', 'Owner Capital Injection'),
-  buildTicketTx('tc_rec_12', '2026-12-05', 'receipt', 'Capital & Funding Receipts', 'Ticket Counter Cash', 12500, 'DXA Contribution in Buggy Station Rent', 'Capital & Funding Receipts'),
+  buildTicketTx('tc_rec_12', '2026-12-05', 'receipt', 'Capital & Funding Receipts', 'Ticket Counter Cash', 12500, 'DXA Contribution in Buggy Station Rent 5000+5000+1500 from account', 'Capital & Funding Receipts'),
   buildTicketTx('tc_rec_13', '2026-12-06', 'receipt', 'Owner Cash Advance', 'Ticket Counter Cash', 5000, 'Cash take cash from Arfan sir for counter', 'Owner Cash Advance'),
+  buildTicketTx('tc_rec_14', '2026-12-07', 'bank_withdrawal', 'Bank Account', 'Ticket Counter Cash', 11200, 'Cash withdrawal from Bank', 'Bank Withdrawal'),
 
-  // Ticket Counter Payments (01-Dec-26 to 07-Dec-26) — Total: 86,168.01
+  // Ticket Counter Payments (01-Dec-26 to 07-Dec-26) — Total: 97,397.01
   buildTicketTx('tc_pay_01', '2026-12-01', 'transfer', 'Ticket Counter Cash', 'Supermarket Cash', 500, 'Supermarket Petty Cash', 'Inter-Register Petty Cash Transfer'),
   buildTicketTx('tc_pay_02', '2026-12-01', 'shortage', 'Ticket Counter Cash', 'Ticket Counter Cash', 3895, 'Ticket Counter Minus Balance', 'Counter Deficit Settlement'),
   buildTicketTx('tc_pay_03', '2026-12-01', 'expense', 'Ticket Counter Cash', 'Buggy Station Rent (Advance)', 2000, 'Advance Buggy Station Rent', 'Buggy Station Rent (Advance)'),
@@ -119,6 +119,14 @@ export const INITIAL_TRANSACTIONS: Transaction[] = [
   buildTicketTx('tc_pay_45', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Café Expenses', 37, 'Vegetable', 'Café Expenses'),
   buildTicketTx('tc_pay_46', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Café Expenses', 31, 'Burger Buns & Breads etc', 'Café Expenses'),
   buildTicketTx('tc_pay_47', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Café Expenses', 30, 'Burger Buns etc', 'Café Expenses'),
+  buildTicketTx('tc_pay_48', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Café Expenses', 105, 'Ciggritte + Toilet Roll', 'Café Expenses'),
+  buildTicketTx('tc_pay_49', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Café Expenses', 244, 'Ciggritte + Paper Cups', 'Café Expenses'),
+  buildTicketTx('tc_pay_50', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Buggy Repairs & Maintenance', 300, 'Belt for buggis', 'Buggy Repairs & Maintenance'),
+  buildTicketTx('tc_pay_51', '2026-12-07', 'transfer', 'Ticket Counter Cash', 'Supermarket Cash', 1360, 'Supermarket Petty Cash', 'Inter-Register Petty Cash Transfer'),
+  buildTicketTx('tc_pay_52', '2026-12-07', 'shortage', 'Ticket Counter Cash', 'Ticket Counter Cash', 4845, 'Ticket Counter Minus Balance', 'Counter Deficit Settlement'),
+  buildTicketTx('tc_pay_53', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Buggy Repairs & Maintenance', 2200, 'Belt for buggis & Batteris', 'Buggy Repairs & Maintenance'),
+  buildTicketTx('tc_pay_54', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Buggy Station Maintenance', 1225, 'Electricity Installation Charges', 'Buggy Station Maintenance'),
+  buildTicketTx('tc_pay_55', '2026-12-07', 'expense', 'Ticket Counter Cash', 'Buggy Damage Charges', 950, 'Buggy Damage Charges', 'Buggy Damage Charges'),
 
   // Supermarket Receipts (Opening Balance + 01-Dec-26 to 06-Dec-26) — Total: 791.50
   buildSuperTx('sm_rec_01', '2026-11-01', 'opening_balance', 'Opening Balance Equity', 'Supermarket Cash', 109, 'Opening Petty Cash Balance', 'Opening Balance'),

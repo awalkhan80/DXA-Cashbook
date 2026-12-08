@@ -287,17 +287,7 @@ function splitTransactionsForReport(txs: Transaction[]): {
 
   for (const t of active) {
     const amt = Number(t.amount) || 0;
-    const isBalanceCF =
-      t.category === 'Balance Carried Forward' ||
-      String(t.description || '').trim().toUpperCase() === 'BALANCE C/F';
-
-    if (isBalanceCF) {
-      receipts.push({
-        date: formatExcelDate(t.date),
-        description: t.description || 'BALANCE C/F',
-        amount: -Math.abs(amt),
-      });
-    } else if (
+    if (
       t.type === 'opening_balance' ||
       t.type === 'bank_withdrawal' ||
       t.type === 'receipt' ||
