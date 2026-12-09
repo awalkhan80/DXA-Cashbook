@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   BarChart3,
+  Building2,
   ChevronDown,
   Cloud,
   Database,
@@ -86,6 +87,12 @@ const NAV_GROUPS: NavDropdownGroup[] = [
     label: 'Operations',
     icon: Landmark,
     items: [
+      {
+        id: 'bank_payments',
+        label: 'Bank Payments',
+        description: 'Upload image / bank sheet & export Excel report',
+        icon: Building2,
+      },
       {
         id: 'collections',
         label: 'Bank & Collections',

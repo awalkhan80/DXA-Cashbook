@@ -50,7 +50,12 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
     const wb = XLSX.utils.book_new();
     const rows = filteredExpenses.map(t => ({
       Date: t.date,
-      Register: t.register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket',
+      Register:
+        t.register === 'ticket_counter'
+          ? 'Ticket Counter'
+          : t.register === 'bank_payment'
+            ? 'Bank Payment'
+            : 'Supermarket',
       Category: t.category,
       Description: t.description,
       Supplier: t.supplierName || 'N/A',
@@ -129,6 +134,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
             <option value="all">All Registers</option>
             <option value="ticket_counter">Ticket Counter</option>
             <option value="supermarket">Supermarket</option>
+            <option value="bank_payment">Bank Payments</option>
           </select>
         </div>
       </div>

@@ -35,7 +35,7 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
-  const [selectedRegister, setSelectedRegister] = useState<'all' | 'ticket_counter' | 'supermarket'>('all');
+  const [selectedRegister, setSelectedRegister] = useState<'all' | 'ticket_counter' | 'supermarket' | 'bank_payment'>('all');
   const [flowFilter, setFlowFilter] = useState<'all' | 'receipts' | 'payments' | 'transfers' | 'adjustments'>('all');
   const [includeReversed, setIncludeReversed] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -227,7 +227,12 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
 
     const detailRows = filteredTransactions.map((t) => ({
       Date: t.date,
-      Register: t.register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket',
+      Register:
+        t.register === 'ticket_counter'
+          ? 'Ticket Counter'
+          : t.register === 'bank_payment'
+            ? 'Bank Payment'
+            : 'Supermarket',
       Category: t.category,
       Type: t.type,
       Description: t.description,
@@ -355,17 +360,18 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
             <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
               Register
             </label>
-            <select
-              value={selectedRegister}
-              onChange={(e) =>
-                setSelectedRegister(e.target.value as 'all' | 'ticket_counter' | 'supermarket')
-              }
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-none focus:border-emerald-500"
-            >
-              <option value="all">All Registers</option>
-              <option value="ticket_counter">Ticket Counter</option>
-              <option value="supermarket">Supermarket</option>
-            </select>
+              <select
+                value={selectedRegister}
+                onChange={(e) =>
+                  setSelectedRegister(e.target.value as 'all' | 'ticket_counter' | 'supermarket' | 'bank_payment')
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Registers</option>
+                <option value="ticket_counter">Ticket Counter</option>
+                <option value="supermarket">Supermarket</option>
+                <option value="bank_payment">Bank Payments</option>
+              </select>
           </div>
 
           <div>

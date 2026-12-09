@@ -140,7 +140,7 @@ service cloud.firestore {
         && data.timestamp.size() >= 1
         && data.timestamp.size() <= 64
         && isValidDateStr(data.date)
-        && data.register in ['ticket_counter', 'supermarket', 'general']
+        && data.register in ['ticket_counter', 'supermarket', 'general', 'bank_payment']
         && data.type in [
           'receipt',
           'expense',

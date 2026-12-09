@@ -31,7 +31,7 @@ const MAX_JOURNAL_LEN = 10;
 const MAX_HISTORY_LEN = 30;
 const MAX_AMOUNT = 100000000;
 
-const VALID_REGISTERS = ['ticket_counter', 'supermarket', 'general'] as const;
+const VALID_REGISTERS = ['ticket_counter', 'supermarket', 'general', 'bank_payment'] as const;
 const VALID_TYPES = [
   'receipt',
   'expense',

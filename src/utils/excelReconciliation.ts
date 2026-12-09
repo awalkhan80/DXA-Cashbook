@@ -32,7 +32,7 @@ export type DiffStatus = 'matched' | 'modified' | 'missing_in_db' | 'extra_in_db
 export interface ReconciliationDiffItem {
   diffId: string;
   status: DiffStatus;
-  register: 'ticket_counter' | 'supermarket' | 'general';
+  register: Transaction['register'];
   side: 'receipt' | 'payment';
   excelEntry?: ParsedExcelRow;
   dbTransaction?: Transaction;

@@ -68,8 +68,8 @@
         },
         "register": {
           "type": "string",
-          "description": "Target cashbook register.",
-          "enum": ["ticket_counter", "supermarket", "general"]
+          "description": "Target cashbook or bank payment register.",
+          "enum": ["ticket_counter", "supermarket", "general", "bank_payment"]
         },
         "type": {
           "type": "string",

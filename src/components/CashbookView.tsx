@@ -163,9 +163,17 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5 mb-1">
                       <span className="font-mono text-xs text-slate-500">{tx.date}</span>
                       <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        tx.register === 'ticket_counter' ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'
+                        tx.register === 'ticket_counter'
+                          ? 'bg-indigo-50 text-indigo-700'
+                          : tx.register === 'bank_payment'
+                            ? 'bg-blue-50 text-blue-700'
+                            : 'bg-emerald-50 text-emerald-700'
                       }`}>
-                        {tx.register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket'}
+                        {tx.register === 'ticket_counter'
+                          ? 'Ticket Counter'
+                          : tx.register === 'bank_payment'
+                            ? 'Bank Payment'
+                            : 'Supermarket'}
                       </span>
                       {tx.status === 'reversed' && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700">
@@ -267,9 +275,17 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                     <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">{tx.date}</td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                        tx.register === 'ticket_counter' ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'
+                        tx.register === 'ticket_counter'
+                          ? 'bg-indigo-50 text-indigo-700'
+                          : tx.register === 'bank_payment'
+                            ? 'bg-blue-50 text-blue-700'
+                            : 'bg-emerald-50 text-emerald-700'
                       }`}>
-                        {tx.register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket'}
+                        {tx.register === 'ticket_counter'
+                          ? 'Ticket Counter'
+                          : tx.register === 'bank_payment'
+                            ? 'Bank Payment'
+                            : 'Supermarket'}
                       </span>
                     </td>
                     <td className="py-3 px-4 font-medium text-slate-900">{tx.description}</td>

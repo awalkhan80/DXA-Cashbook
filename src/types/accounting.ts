@@ -38,7 +38,7 @@ export interface Transaction {
   id: string;
   timestamp: string;
   date: string; // YYYY-MM-DD
-  register: 'ticket_counter' | 'supermarket' | 'general';
+  register: 'ticket_counter' | 'supermarket' | 'general' | 'bank_payment';
   type: TransactionType;
   sourceAccount: string;
   targetAccount: string;

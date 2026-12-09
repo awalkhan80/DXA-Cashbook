@@ -94,7 +94,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   transactions,
   editingTransaction
 }) => {
-  const [register, setRegister] = useState<'ticket_counter' | 'supermarket'>('ticket_counter');
+  const [register, setRegister] = useState<'ticket_counter' | 'supermarket' | 'bank_payment'>('ticket_counter');
   const [type, setType] = useState<TransactionType>('expense');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
@@ -116,7 +116,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       const validOptions = CATEGORY_OPTIONS_BY_TYPE[txType] || CATEGORY_OPTIONS_BY_TYPE.expense;
       const existingCat = editingTransaction.category || validOptions[0];
 
-      setRegister(editingTransaction.register === 'ticket_counter' ? 'ticket_counter' : 'supermarket');
+      setRegister(
+        editingTransaction.register === 'ticket_counter'
+          ? 'ticket_counter'
+          : editingTransaction.register === 'bank_payment'
+            ? 'bank_payment'
+            : 'supermarket'
+      );
       setType(txType);
       setAmount(editingTransaction.amount !== undefined && editingTransaction.amount !== null ? String(editingTransaction.amount) : '');
       setDescription(editingTransaction.description || '');
@@ -176,7 +182,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     }
   }
 
-  const willBeNegative = (type === 'expense' || type === 'shortage' || type === 'transfer') && (effectiveCash - numAmount < 0);
+  const willBeNegative =
+    register !== 'bank_payment' &&
+    (type === 'expense' || type === 'shortage' || type === 'transfer') &&
+    effectiveCash - numAmount < 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -202,11 +211,19 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
-    const registerCash = register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash';
+    const registerCash =
+      register === 'ticket_counter'
+        ? 'Ticket Counter Cash'
+        : register === 'bank_payment'
+          ? editingTransaction?.sourceAccount || 'Company Bank Account'
+          : 'Supermarket Cash';
     let source = registerCash;
     let target = resolvedCategory;
 
-    if (type === 'bank_withdrawal') {
+    if (register === 'bank_payment') {
+      source = editingTransaction?.sourceAccount || 'Company Bank Account';
+      target = resolvedCategory;
+    } else if (type === 'bank_withdrawal') {
       source = 'Bank Account';
       target = registerCash;
     } else if (type === 'counter_collection' || type === 'receipt' || type === 'surplus') {
@@ -296,14 +313,15 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         <form id="transaction-modal-form" noValidate onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 text-sm">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Cash Register</label>
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Cash / Bank Register</label>
               <select
                 value={register}
-                onChange={(e) => setRegister(e.target.value as 'ticket_counter' | 'supermarket')}
+                onChange={(e) => setRegister(e.target.value as 'ticket_counter' | 'supermarket' | 'bank_payment')}
                 className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               >
                 <option value="ticket_counter">Ticket Counter Cash</option>
                 <option value="supermarket">Supermarket Cash</option>
+                <option value="bank_payment">Bank Payment (Direct Bank)</option>
               </select>
             </div>
 

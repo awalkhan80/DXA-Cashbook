@@ -14,6 +14,7 @@ import { Navbar } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
 import { CashbookView } from './components/CashbookView';
 import { BankCollectionsView } from './components/BankCollectionsView';
+import { BankPaymentsView } from './components/BankPaymentsView';
 import { VatExpensesView } from './components/VatExpensesView';
 import { CombinedExpenseReportView } from './components/CombinedExpenseReportView';
 import { ComprehensiveReportView } from './components/ComprehensiveReportView';
@@ -495,6 +496,39 @@ export default function App() {
     void exportToExcel(transactions);
   };
 
+  const handleSaveBankPaymentBatch = async (entries: Transaction[]) => {
+    if (entries.length === 0) return;
+    const sanitizedEntries = entries.map((tx) => ({
+      ...tx,
+      id: sanitizeId(tx.id),
+      register: 'bank_payment' as const,
+    }));
+
+    const needsInitialSeed =
+      Boolean(uid && accountReady && cloudSyncedOnce && !seededDefaultLedger && cloudTransactions.length === 0);
+
+    const baseLocal = localTransactions.length > 0 ? localTransactions : INITIAL_TRANSACTIONS;
+    const mergedWithLocal = [...baseLocal, ...sanitizedEntries];
+
+    setLocalTransactions((prev) => [...prev, ...sanitizedEntries]);
+
+    if (uid && accountReady) {
+      setIsCloudBusy(true);
+      try {
+        if (needsInitialSeed) {
+          await batchSaveTransactionsToFirestore(uid, mergedWithLocal, true);
+          setSeededDefaultLedger(true);
+        } else {
+          await batchSaveTransactionsToFirestore(uid, sanitizedEntries, false);
+        }
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        setIsCloudBusy(false);
+      }
+    }
+  };
+
   const handleApplyExcelReconciliation = async (payload: ReconciliationApprovalPayload) => {
     const sanitizedAdds = payload.toAdd.map((tx) => ({
       ...tx,
@@ -731,6 +765,20 @@ export default function App() {
             onReverseTransaction={handleReverseTransaction}
             onDeleteTransaction={handleDeleteTransaction}
             onClearTransactions={handleClearTransactions}
+          />
+        )}
+
+        {activeTab === 'bank_payments' && (
+          <BankPaymentsView
+            transactions={transactions}
+            onSaveBankPaymentBatch={handleSaveBankPaymentBatch}
+            onOpenEditModal={(tx) => {
+              setEditingTransaction(tx);
+              setIsAddModalOpen(true);
+            }}
+            onReverseTransaction={handleReverseTransaction}
+            onDeleteTransaction={handleDeleteTransaction}
+            isCloudBusy={isCloudBusy}
           />
         )}
 

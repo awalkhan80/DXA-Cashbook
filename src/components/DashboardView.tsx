@@ -36,6 +36,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ transactions, setA
               <PlusCircle className="w-4 h-4 mr-2" /> Record Transaction
             </button>
             <button
+              onClick={() => setActiveTab('bank_payments')}
+              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm transition flex items-center"
+            >
+              <Landmark className="w-4 h-4 mr-2" /> Bank Payments Module
+            </button>
+            <button
               onClick={() => setActiveTab('audit_tests')}
               className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-sm border border-slate-700 transition flex items-center"
             >
@@ -95,7 +101,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ transactions, setA
           </div>
           <div className="mt-4">
             <div className="text-2xl font-bold text-rose-600">AED {balances.totalExpenses.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
-            <p className="text-xs text-slate-500 mt-1">All recorded period expenses</p>
+            <p className="text-xs text-slate-500 mt-1">
+              Cash expenses{balances.bankPaymentsTotal > 0 ? ` • Bank Paid: AED ${balances.bankPaymentsTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}` : ''}
+            </p>
           </div>
         </div>
       </div>
@@ -137,9 +145,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ transactions, setA
                       <td className="py-3 text-slate-600 font-mono text-xs">{tx.date}</td>
                       <td className="py-3">
                         <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-semibold ${
-                          tx.register === 'ticket_counter' ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'
+                          tx.register === 'ticket_counter'
+                            ? 'bg-indigo-50 text-indigo-700'
+                            : tx.register === 'bank_payment'
+                              ? 'bg-blue-50 text-blue-700'
+                              : 'bg-emerald-50 text-emerald-700'
                         }`}>
-                          {tx.register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket'}
+                          {tx.register === 'ticket_counter'
+                            ? 'Ticket Counter'
+                            : tx.register === 'bank_payment'
+                              ? 'Bank Payment'
+                              : 'Supermarket'}
                         </span>
                       </td>
                       <td className="py-3 text-slate-900 font-medium">{tx.description}</td>

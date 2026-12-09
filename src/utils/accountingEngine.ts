@@ -91,6 +91,7 @@ export function calculateBalances(transactions: Transaction[]) {
   let totalExpenses = 0;
   let totalCounterCollections = 0;
   let totalTransfers = 0;
+  let bankPaymentsTotal = 0;
 
   const activeTransactions = Array.isArray(transactions) ? transactions.filter(t => t && t.status === 'posted') : [];
 
@@ -108,9 +109,13 @@ export function calculateBalances(transactions: Transaction[]) {
       } else if (t.type === 'expense' || t.type === 'shortage') {
         supermarketCash -= amt;
       }
+    } else if (t.register === 'bank_payment') {
+      if (t.type === 'expense') {
+        bankPaymentsTotal += amt;
+      }
     }
 
-    if (t.type === 'expense') {
+    if (t.type === 'expense' && t.register !== 'bank_payment') {
       totalExpenses += amt;
     }
     if (t.type === 'counter_collection') {
@@ -127,7 +132,8 @@ export function calculateBalances(transactions: Transaction[]) {
     combinedCash: (Number(ticketCounterCash) || 0) + (Number(supermarketCash) || 0),
     totalExpenses: Number(totalExpenses) || 0,
     totalCounterCollections: Number(totalCounterCollections) || 0,
-    totalTransfers: Number(totalTransfers) || 0
+    totalTransfers: Number(totalTransfers) || 0,
+    bankPaymentsTotal: Number(bankPaymentsTotal) || 0
   };
 }
 
@@ -614,6 +620,7 @@ export async function exportToExcel(transactions: Transaction[]) {
   const validTxs = Array.isArray(transactions) ? transactions : [];
   const ticketTx = validTxs.filter((t) => t && t.register === 'ticket_counter');
   const superTx = validTxs.filter((t) => t && t.register === 'supermarket');
+  const cashRegisterTxs = validTxs.filter((t) => t && t.register !== 'bank_payment');
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Desert Extreme Adventure';
@@ -636,8 +643,8 @@ export async function exportToExcel(transactions: Transaction[]) {
   buildReceiptPaymentWorksheet(
     workbook,
     'Combined Report',
-    'Combined Registers — Receipt & Payment Report',
-    validTxs
+    'Combined Cash Registers — Receipt & Payment Report',
+    cashRegisterTxs
   );
 
   const buffer = await workbook.xlsx.writeBuffer();
