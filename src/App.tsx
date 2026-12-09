@@ -39,6 +39,8 @@ import {
 } from './services/firestoreLedger';
 
 const STORAGE_KEY = 'cashledger_transactions_v10';
+const PENDING_UPSERTS_KEY = 'cashledger_pending_upserts_v1';
+const PENDING_DELETES_KEY = 'cashledger_pending_deletes_v1';
 const TC_UPDATE_FLAG = 'cashledger_tc_updated_v13';
 const TC_CLOUD_UPDATE_FLAG = 'cashledger_tc_cloud_updated_v13';
 const SM_UPDATE_FLAG = 'cashledger_sm_updated_v12';
@@ -56,6 +58,83 @@ const LEGACY_KEYS = [
   'cashledger_transactions_supermarket_v1',
   'cashledger_transactions_master_v1',
 ];
+
+function loadPendingIdSet(storageKey: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((v): v is string => typeof v === 'string' && v.length > 0));
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return new Set();
+}
+
+function persistPendingIdSet(storageKey: string, ids: Set<string>): void {
+  try {
+    if (ids.size === 0) {
+      localStorage.removeItem(storageKey);
+    } else {
+      localStorage.setItem(storageKey, JSON.stringify(Array.from(ids)));
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function isFatalCloudError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('permission-denied') ||
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('free daily')
+  );
+}
+
+function mergeTransactionsWithPending(
+  cloudItems: Transaction[],
+  localItems: Transaction[],
+  pendingUpsertIds: Set<string>,
+  pendingDeleteIds: Set<string>
+): Transaction[] {
+  const localById = new Map<string, Transaction>();
+  for (const t of localItems) {
+    if (t && t.id) localById.set(t.id, t);
+  }
+
+  const mergedMap = new Map<string, Transaction>();
+  for (const t of cloudItems) {
+    if (!t || !t.id) continue;
+    if (pendingDeleteIds.has(t.id)) continue;
+    if (pendingUpsertIds.has(t.id) && localById.has(t.id)) {
+      mergedMap.set(t.id, localById.get(t.id)!);
+    } else {
+      mergedMap.set(t.id, t);
+    }
+  }
+
+  for (const id of pendingUpsertIds) {
+    if (pendingDeleteIds.has(id)) continue;
+    const localTx = localById.get(id);
+    if (localTx && !mergedMap.has(id)) {
+      mergedMap.set(id, localTx);
+    }
+  }
+
+  return Array.from(mergedMap.values()).sort((a, b) => {
+    const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
+    if (dateCmp !== 0) return dateCmp;
+    const tsCmp = String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
+    if (tsCmp !== 0) return tsCmp;
+    return String(a.id).localeCompare(String(b.id));
+  });
+}
 
 function loadInitialLocalTransactions(): Transaction[] {
   try {
@@ -101,11 +180,81 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
+  const [pendingSyncVersion, setPendingSyncVersion] = useState(0);
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+
+  const localTransactionsRef = useRef<Transaction[]>(localTransactions);
+  localTransactionsRef.current = localTransactions;
+
+  const cloudTransactionsRef = useRef<Transaction[]>(cloudTransactions);
+  cloudTransactionsRef.current = cloudTransactions;
+
+  const seededDefaultLedgerRef = useRef<boolean>(seededDefaultLedger);
+  seededDefaultLedgerRef.current = seededDefaultLedger;
+
+  const pendingUpsertsRef = useRef<Set<string>>(loadPendingIdSet(PENDING_UPSERTS_KEY));
+  const pendingDeletesRef = useRef<Set<string>>(loadPendingIdSet(PENDING_DELETES_KEY));
+  const isFlushingPendingRef = useRef(false);
+
+  const commitLocalTransactions = useCallback((next: Transaction[]) => {
+    localTransactionsRef.current = next;
+    setLocalTransactions(next);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch (e) {
+      console.error('Error saving transactions locally:', e);
+    }
+  }, []);
+
+  const markPendingUpserts = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      pendingUpsertsRef.current.add(id);
+      pendingDeletesRef.current.delete(id);
+    }
+    persistPendingIdSet(PENDING_UPSERTS_KEY, pendingUpsertsRef.current);
+    persistPendingIdSet(PENDING_DELETES_KEY, pendingDeletesRef.current);
+    setPendingSyncVersion((v) => v + 1);
+  }, []);
+
+  const clearPendingUpserts = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    let changed = false;
+    for (const id of ids) {
+      if (pendingUpsertsRef.current.delete(id)) changed = true;
+    }
+    if (changed) {
+      persistPendingIdSet(PENDING_UPSERTS_KEY, pendingUpsertsRef.current);
+      setPendingSyncVersion((v) => v + 1);
+    }
+  }, []);
+
+  const markPendingDeletes = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      pendingDeletesRef.current.add(id);
+      pendingUpsertsRef.current.delete(id);
+    }
+    persistPendingIdSet(PENDING_UPSERTS_KEY, pendingUpsertsRef.current);
+    persistPendingIdSet(PENDING_DELETES_KEY, pendingDeletesRef.current);
+    setPendingSyncVersion((v) => v + 1);
+  }, []);
+
+  const clearPendingDeletes = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    let changed = false;
+    for (const id of ids) {
+      if (pendingDeletesRef.current.delete(id)) changed = true;
+    }
+    if (changed) {
+      persistPendingIdSet(PENDING_DELETES_KEY, pendingDeletesRef.current);
+      setPendingSyncVersion((v) => v + 1);
+    }
+  }, []);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -168,6 +317,7 @@ export default function App() {
         setIsCloudBusy(true);
         const { seededDefaultLedger: alreadySeeded } = await ensureUserAccountDoc(uid);
         if (!active) return;
+        seededDefaultLedgerRef.current = alreadySeeded;
         setSeededDefaultLedger(alreadySeeded);
         setAccountReady(true);
 
@@ -176,10 +326,40 @@ export default function App() {
           (items) => {
             if (!active) return;
             setCloudTransactions(items);
+            cloudTransactionsRef.current = items;
             setCloudSyncedOnce(true);
             setIsCloudBusy(false);
-            if (items.length > 0) {
-              setLocalTransactions(items);
+
+            const currentLocal = localTransactionsRef.current;
+
+            // If the account was not marked seeded yet and Firestore only has partial/no rows
+            // (e.g., an entry was saved before initial seed), preserve existing local rows and mark them to sync
+            if (!seededDefaultLedgerRef.current && items.length > 0 && currentLocal.length > items.length) {
+              const cloudIdSet = new Set(items.map((t) => t.id));
+              const missingLocalIds = currentLocal
+                .filter((t) => t && t.id && !cloudIdSet.has(t.id) && !pendingDeletesRef.current.has(t.id))
+                .map((t) => t.id);
+              if (missingLocalIds.length > 0) {
+                markPendingUpserts(missingLocalIds);
+              }
+              const merged = mergeTransactionsWithPending(
+                items,
+                currentLocal,
+                pendingUpsertsRef.current,
+                pendingDeletesRef.current
+              );
+              commitLocalTransactions(merged);
+              return;
+            }
+
+            if (items.length > 0 || seededDefaultLedgerRef.current) {
+              const merged = mergeTransactionsWithPending(
+                items,
+                currentLocal,
+                pendingUpsertsRef.current,
+                pendingDeletesRef.current
+              );
+              commitLocalTransactions(merged);
             }
           },
           (err) => {
@@ -201,7 +381,76 @@ export default function App() {
         unsubscribeSnapshot();
       }
     };
-  }, [authReady, uid]);
+  }, [authReady, uid, commitLocalTransactions, markPendingUpserts]);
+
+  // Automatically flush any pending local upserts/deletes once Cloud Firestore is ready
+  useEffect(() => {
+    if (!uid || !accountReady || !cloudSyncedOnce || !isOnline) return;
+    if (isFlushingPendingRef.current) return;
+
+    const pendingUps = Array.from(pendingUpsertsRef.current);
+    const pendingDels = Array.from(pendingDeletesRef.current);
+    if (pendingUps.length === 0 && pendingDels.length === 0) return;
+
+    let cancelled = false;
+    isFlushingPendingRef.current = true;
+
+    (async () => {
+      setIsCloudBusy(true);
+      try {
+        const currentLocal = localTransactionsRef.current;
+        const needsInitialSeed = !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
+
+        if (needsInitialSeed && currentLocal.length > 0) {
+          const allLocalClean = currentLocal.filter((t) => t && !pendingDeletesRef.current.has(t.id));
+          await batchSaveTransactionsToFirestore(uid, allLocalClean, true);
+          if (cancelled) return;
+          seededDefaultLedgerRef.current = true;
+          setSeededDefaultLedger(true);
+          clearPendingUpserts(allLocalClean.map((t) => t.id));
+        } else if (pendingUps.length > 0) {
+          const localMap = new Map(currentLocal.map((t) => [t.id, t]));
+          const txsToUpload = pendingUps
+            .map((id) => localMap.get(id))
+            .filter((t): t is Transaction => Boolean(t));
+
+          const shouldMarkSeeded = !seededDefaultLedgerRef.current;
+          if (txsToUpload.length > 0) {
+            await batchSaveTransactionsToFirestore(uid, txsToUpload, shouldMarkSeeded);
+            if (cancelled) return;
+            if (shouldMarkSeeded) {
+              seededDefaultLedgerRef.current = true;
+              setSeededDefaultLedger(true);
+            }
+            clearPendingUpserts(txsToUpload.map((t) => t.id));
+          } else {
+            clearPendingUpserts(pendingUps);
+          }
+        }
+
+        if (pendingDels.length > 0) {
+          await batchDeleteTransactionsInFirestore(uid, pendingDels);
+          if (cancelled) return;
+          clearPendingDeletes(pendingDels);
+        }
+
+        setAuthNotice(null);
+      } catch (err) {
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Changes saved locally and will automatically sync to Cloud Database when connection stabilizes.');
+        }
+      } finally {
+        isFlushingPendingRef.current = false;
+        if (!cancelled) setIsCloudBusy(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, accountReady, cloudSyncedOnce, isOnline, pendingSyncVersion, clearPendingUpserts, clearPendingDeletes]);
 
   const handleSignIn = useCallback(async () => {
     setAuthNotice(null);
@@ -252,11 +501,13 @@ export default function App() {
 
   const handleSyncLocalLedgerToCloud = useCallback(async () => {
     if (!uid || !accountReady) return;
-    const sourceToUpload = localTransactions.length > 0 ? localTransactions : INITIAL_TRANSACTIONS;
+    const sourceToUpload = localTransactionsRef.current.length > 0 ? localTransactionsRef.current : INITIAL_TRANSACTIONS;
     setIsCloudBusy(true);
     try {
-      await batchSaveTransactionsToFirestore(uid, sourceToUpload, !seededDefaultLedger);
+      await batchSaveTransactionsToFirestore(uid, sourceToUpload, !seededDefaultLedgerRef.current);
+      seededDefaultLedgerRef.current = true;
       setSeededDefaultLedger(true);
+      clearPendingUpserts(sourceToUpload.map((t) => t.id));
       try {
         localStorage.setItem(TC_CLOUD_UPDATE_FLAG, '1');
       } catch {
@@ -265,11 +516,15 @@ export default function App() {
       setTcCloudUpdated(true);
       setSyncMessage(`Saved ${sourceToUpload.length} entries to Cloud Database.`);
     } catch (err) {
-      setFatalError(err instanceof Error ? err : new Error(String(err)));
+      if (isFatalCloudError(err)) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      } else {
+        setAuthNotice(err instanceof Error ? err.message : 'Failed to sync entries to Cloud Database.');
+      }
     } finally {
       setIsCloudBusy(false);
     }
-  }, [uid, accountReady, localTransactions, seededDefaultLedger]);
+  }, [uid, accountReady, clearPendingUpserts]);
 
   const handleReplaceTicketCounterInCloud = useCallback(async () => {
     if (!uid || !accountReady) return;
@@ -293,16 +548,25 @@ export default function App() {
         `Replaced all old Ticket Counter entries with ${updatedTcEntries.length} updated Dec 1–8 entries (+799.89 AED balance).`
       );
     } catch (err) {
-      setFatalError(err instanceof Error ? err : new Error(String(err)));
+      if (isFatalCloudError(err)) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      } else {
+        setAuthNotice(err instanceof Error ? err.message : 'Unable to update Ticket Counter entries in Cloud Database.');
+      }
     } finally {
       setIsCloudBusy(false);
     }
   }, [uid, accountReady, cloudTransactions]);
 
-  // Active dataset: Cloud Firestore once cloud data exists or initial ledger is marked seeded; otherwise local ledger
+  // Active dataset: merge Cloud Firestore with any pending local mutations so entries never vanish
   const transactions =
     user && cloudSyncedOnce && (cloudTransactions.length > 0 || seededDefaultLedger)
-      ? cloudTransactions
+      ? mergeTransactionsWithPending(
+          cloudTransactions,
+          localTransactions,
+          pendingUpsertsRef.current,
+          pendingDeletesRef.current
+        )
       : localTransactions;
 
   const cloudHasOutdatedTicketCounter =
@@ -312,22 +576,38 @@ export default function App() {
     !cloudTransactions.some((t) => t.id === 'tc_pay_68');
 
   const handleClearTransactions = async (targetRegister: 'ticket_counter' | 'supermarket' | 'all') => {
+    const base = targetRegister === 'all' ? transactions : localTransactionsRef.current;
     const idsToDelete = transactions
       .filter((t) => targetRegister === 'all' || t.register === targetRegister)
       .map((t) => t.id);
 
-    if (targetRegister === 'all') {
-      setLocalTransactions([]);
-    } else {
-      setLocalTransactions((prev) => prev.filter((t) => t.register !== targetRegister));
-    }
+    const remaining =
+      targetRegister === 'all'
+        ? []
+        : base.filter((t) => t.register !== targetRegister);
 
-    if (uid && accountReady && idsToDelete.length > 0) {
+    commitLocalTransactions(remaining);
+    markPendingDeletes(idsToDelete);
+
+    if (uid && accountReady && cloudSyncedOnce) {
       setIsCloudBusy(true);
       try {
-        await batchDeleteTransactionsInFirestore(uid, idsToDelete);
+        const needsInitialSeed = !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
+        if (needsInitialSeed) {
+          await batchSaveTransactionsToFirestore(uid, remaining, true);
+          seededDefaultLedgerRef.current = true;
+          setSeededDefaultLedger(true);
+        }
+        if (idsToDelete.length > 0) {
+          await batchDeleteTransactionsInFirestore(uid, idsToDelete);
+        }
+        clearPendingDeletes(idsToDelete);
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Cleared locally; Cloud deletion queued until connection stabilizes.');
+        }
       } finally {
         setIsCloudBusy(false);
       }
@@ -350,14 +630,30 @@ export default function App() {
       ),
     };
 
-    setLocalTransactions((prev) => [...prev, newTx]);
+    const nextLocal = [...localTransactionsRef.current, newTx];
+    commitLocalTransactions(nextLocal);
+    markPendingUpserts([newTx.id]);
 
-    if (uid && accountReady) {
+    if (uid && accountReady && cloudSyncedOnce) {
       setIsCloudBusy(true);
       try {
-        await createTransactionInFirestore(uid, newTx);
+        const needsInitialSeed =
+          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
+        if (needsInitialSeed) {
+          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
+          seededDefaultLedgerRef.current = true;
+          setSeededDefaultLedger(true);
+          clearPendingUpserts(nextLocal.map((t) => t.id));
+        } else {
+          await createTransactionInFirestore(uid, newTx);
+          clearPendingUpserts([newTx.id]);
+        }
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Entry saved locally and queued to sync with Cloud Database.');
+        }
       } finally {
         setIsCloudBusy(false);
       }
@@ -365,36 +661,51 @@ export default function App() {
   };
 
   const handleUpdateTransaction = async (id: string, updatedData: Partial<Transaction>) => {
-    const existingTx = transactions.find((t) => t.id === id);
+    const existingTx = transactions.find((t) => t.id === id) || localTransactionsRef.current.find((t) => t.id === id);
+    if (!existingTx) return;
 
-    setLocalTransactions((prev) =>
-      prev.map((t) => {
-        if (t.id === id) {
-          return {
-            ...t,
-            ...updatedData,
-            journalEntries: generateJournalEntries(
-              updatedData.type || t.type,
-              updatedData.sourceAccount || t.sourceAccount,
-              updatedData.targetAccount || t.targetAccount,
-              updatedData.amount !== undefined ? updatedData.amount : t.amount
-            ),
-            history: [
-              ...(t.history || []),
-              { timestamp: new Date().toISOString(), action: 'EDITED', changes: 'Transaction fields updated' },
-            ],
-          };
-        }
-        return t;
-      })
-    );
+    const updatedTx: Transaction = {
+      ...existingTx,
+      ...updatedData,
+      journalEntries: generateJournalEntries(
+        updatedData.type || existingTx.type,
+        updatedData.sourceAccount || existingTx.sourceAccount,
+        updatedData.targetAccount || existingTx.targetAccount,
+        updatedData.amount !== undefined ? updatedData.amount : existingTx.amount
+      ),
+      history: [
+        ...(existingTx.history || []),
+        { timestamp: new Date().toISOString(), action: 'EDITED', changes: 'Transaction fields updated' },
+      ],
+    };
 
-    if (uid && accountReady && existingTx) {
+    const nextLocal = localTransactionsRef.current.some((t) => t.id === id)
+      ? localTransactionsRef.current.map((t) => (t.id === id ? updatedTx : t))
+      : [...localTransactionsRef.current, updatedTx];
+
+    commitLocalTransactions(nextLocal);
+    markPendingUpserts([id]);
+
+    if (uid && accountReady && cloudSyncedOnce) {
       setIsCloudBusy(true);
       try {
-        await updateTransactionInFirestore(uid, existingTx, updatedData);
+        const needsInitialSeed =
+          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
+        if (needsInitialSeed) {
+          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
+          seededDefaultLedgerRef.current = true;
+          setSeededDefaultLedger(true);
+          clearPendingUpserts(nextLocal.map((t) => t.id));
+        } else {
+          await updateTransactionInFirestore(uid, existingTx, updatedData);
+          clearPendingUpserts([id]);
+        }
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Edit saved locally and queued to sync with Cloud Database.');
+        }
       } finally {
         setIsCloudBusy(false);
       }
@@ -402,34 +713,54 @@ export default function App() {
   };
 
   const handleReverseTransaction = async (id: string) => {
-    const existingTx = transactions.find((t) => t.id === id);
+    const existingTx = transactions.find((t) => t.id === id) || localTransactionsRef.current.find((t) => t.id === id);
+    if (!existingTx) return;
 
-    setLocalTransactions((prev) =>
-      prev.map((t) => {
-        if (t.id === id) {
-          return {
-            ...t,
-            status: 'reversed',
-            history: [
-              ...(t.history || []),
-              {
-                timestamp: new Date().toISOString(),
-                action: 'REVERSED',
-                changes: 'Transaction reversed for audit correctness',
-              },
-            ],
-          };
-        }
-        return t;
-      })
-    );
+    const reversedTx: Transaction = {
+      ...existingTx,
+      status: 'reversed',
+      history: [
+        ...(existingTx.history || []),
+        {
+          timestamp: new Date().toISOString(),
+          action: 'REVERSED',
+          changes: 'Transaction reversed for audit correctness',
+        },
+      ],
+    };
 
-    if (uid && accountReady && existingTx) {
+    const nextLocal = localTransactionsRef.current.some((t) => t.id === id)
+      ? localTransactionsRef.current.map((t) => (t.id === id ? reversedTx : t))
+      : [...localTransactionsRef.current, reversedTx];
+
+    commitLocalTransactions(nextLocal);
+    markPendingUpserts([id]);
+
+    if (uid && accountReady && cloudSyncedOnce) {
       setIsCloudBusy(true);
       try {
-        await reverseTransactionInFirestore(uid, existingTx);
+        const needsInitialSeed =
+          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
+        if (needsInitialSeed) {
+          await batchSaveTransactionsToFirestore(
+            uid,
+            nextLocal.map((t) => (t.id === id ? { ...t, status: 'posted' as const } : t)),
+            true
+          );
+          await reverseTransactionInFirestore(uid, existingTx);
+          seededDefaultLedgerRef.current = true;
+          setSeededDefaultLedger(true);
+          clearPendingUpserts(nextLocal.map((t) => t.id));
+        } else {
+          await reverseTransactionInFirestore(uid, existingTx);
+          clearPendingUpserts([id]);
+        }
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Reversal saved locally and queued to sync with Cloud Database.');
+        }
       } finally {
         setIsCloudBusy(false);
       }
@@ -437,14 +768,29 @@ export default function App() {
   };
 
   const handleDeleteTransaction = async (id: string) => {
-    setLocalTransactions((prev) => prev.filter((t) => t.id !== id));
+    const nextLocal = localTransactionsRef.current.filter((t) => t.id !== id);
+    commitLocalTransactions(nextLocal);
+    markPendingDeletes([id]);
 
-    if (uid && accountReady) {
+    if (uid && accountReady && cloudSyncedOnce) {
       setIsCloudBusy(true);
       try {
-        await deleteTransactionInFirestore(uid, id);
+        const needsInitialSeed =
+          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
+        if (needsInitialSeed) {
+          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
+          seededDefaultLedgerRef.current = true;
+          setSeededDefaultLedger(true);
+        } else {
+          await deleteTransactionInFirestore(uid, id);
+        }
+        clearPendingDeletes([id]);
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Delete queued to sync with Cloud Database.');
+        }
       } finally {
         setIsCloudBusy(false);
       }
@@ -478,14 +824,30 @@ export default function App() {
       createdBy: 'Excel Import',
     }));
 
-    setLocalTransactions((prev) => [...prev, ...formatted]);
+    const nextLocal = [...localTransactionsRef.current, ...formatted];
+    commitLocalTransactions(nextLocal);
+    markPendingUpserts(formatted.map((t) => t.id));
 
-    if (uid && accountReady && formatted.length > 0) {
+    if (uid && accountReady && cloudSyncedOnce && formatted.length > 0) {
       setIsCloudBusy(true);
       try {
-        await batchSaveTransactionsToFirestore(uid, formatted, false);
+        const needsInitialSeed =
+          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
+        if (needsInitialSeed) {
+          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
+          seededDefaultLedgerRef.current = true;
+          setSeededDefaultLedger(true);
+          clearPendingUpserts(nextLocal.map((t) => t.id));
+        } else {
+          await batchSaveTransactionsToFirestore(uid, formatted, false);
+          clearPendingUpserts(formatted.map((t) => t.id));
+        }
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Imported entries saved locally and queued to sync with Cloud Database.');
+        }
       } finally {
         setIsCloudBusy(false);
       }
@@ -504,25 +866,32 @@ export default function App() {
       register: 'bank_payment' as const,
     }));
 
-    const needsInitialSeed =
-      Boolean(uid && accountReady && cloudSyncedOnce && !seededDefaultLedger && cloudTransactions.length === 0);
-
-    const baseLocal = localTransactions.length > 0 ? localTransactions : INITIAL_TRANSACTIONS;
+    const baseLocal = localTransactionsRef.current.length > 0 ? localTransactionsRef.current : INITIAL_TRANSACTIONS;
     const mergedWithLocal = [...baseLocal, ...sanitizedEntries];
 
-    setLocalTransactions((prev) => [...prev, ...sanitizedEntries]);
+    commitLocalTransactions(mergedWithLocal);
+    markPendingUpserts(sanitizedEntries.map((t) => t.id));
 
-    if (uid && accountReady) {
+    if (uid && accountReady && cloudSyncedOnce) {
       setIsCloudBusy(true);
       try {
+        const needsInitialSeed =
+          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
         if (needsInitialSeed) {
           await batchSaveTransactionsToFirestore(uid, mergedWithLocal, true);
+          seededDefaultLedgerRef.current = true;
           setSeededDefaultLedger(true);
+          clearPendingUpserts(mergedWithLocal.map((t) => t.id));
         } else {
           await batchSaveTransactionsToFirestore(uid, sanitizedEntries, false);
+          clearPendingUpserts(sanitizedEntries.map((t) => t.id));
         }
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Bank payments saved locally and queued to sync with Cloud Database.');
+        }
       } finally {
         setIsCloudBusy(false);
       }
@@ -539,44 +908,69 @@ export default function App() {
     );
     const deleteSet = new Set(payload.toDeleteIds);
 
-    setLocalTransactions((prev) => {
-      const updated = prev
-        .filter((t) => !deleteSet.has(t.id))
-        .map((t) => {
-          const patch = updateMap.get(t.id);
-          if (!patch) return t;
-          return {
-            ...t,
-            ...patch,
-            journalEntries: generateJournalEntries(
-              patch.type || t.type,
-              patch.sourceAccount || t.sourceAccount,
-              patch.targetAccount || t.targetAccount,
-              patch.amount !== undefined ? patch.amount : t.amount
-            ),
-            history: [
-              ...(t.history || []),
-              {
-                timestamp: new Date().toISOString(),
-                action: 'RECONCILED',
-                changes: 'Approved update from Excel reconciliation',
-              },
-            ],
-          };
-        });
-      return [...updated, ...sanitizedAdds];
-    });
+    const baseList = localTransactionsRef.current;
+    const updated = baseList
+      .filter((t) => !deleteSet.has(t.id))
+      .map((t) => {
+        const patch = updateMap.get(t.id);
+        if (!patch) return t;
+        return {
+          ...t,
+          ...patch,
+          journalEntries: generateJournalEntries(
+            patch.type || t.type,
+            patch.sourceAccount || t.sourceAccount,
+            patch.targetAccount || t.targetAccount,
+            patch.amount !== undefined ? patch.amount : t.amount
+          ),
+          history: [
+            ...(t.history || []),
+            {
+              timestamp: new Date().toISOString(),
+              action: 'RECONCILED',
+              changes: 'Approved update from Excel reconciliation',
+            },
+          ],
+        };
+      });
+    const nextLocal = [...updated, ...sanitizedAdds];
 
-    if (uid && accountReady) {
+    commitLocalTransactions(nextLocal);
+    markPendingUpserts([
+      ...sanitizedAdds.map((t) => t.id),
+      ...payload.toUpdate.map((u) => u.existingTx.id),
+    ]);
+    markPendingDeletes(payload.toDeleteIds);
+
+    if (uid && accountReady && cloudSyncedOnce) {
       setIsCloudBusy(true);
       try {
-        await batchApplyReconciliationToFirestore(uid, {
-          toAdd: sanitizedAdds,
-          toUpdate: payload.toUpdate,
-          toDeleteIds: payload.toDeleteIds,
-        });
+        const needsInitialSeed =
+          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
+        if (needsInitialSeed) {
+          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
+          seededDefaultLedgerRef.current = true;
+          setSeededDefaultLedger(true);
+          clearPendingUpserts(nextLocal.map((t) => t.id));
+          clearPendingDeletes(payload.toDeleteIds);
+        } else {
+          await batchApplyReconciliationToFirestore(uid, {
+            toAdd: sanitizedAdds,
+            toUpdate: payload.toUpdate,
+            toDeleteIds: payload.toDeleteIds,
+          });
+          clearPendingUpserts([
+            ...sanitizedAdds.map((t) => t.id),
+            ...payload.toUpdate.map((u) => u.existingTx.id),
+          ]);
+          clearPendingDeletes(payload.toDeleteIds);
+        }
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        } else {
+          setAuthNotice('Reconciliation changes saved locally and queued to sync with Cloud Database.');
+        }
       } finally {
         setIsCloudBusy(false);
       }

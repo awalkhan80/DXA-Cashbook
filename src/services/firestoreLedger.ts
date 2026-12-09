@@ -237,7 +237,7 @@ export function subscribeUserTransactions(
   const liveQuery = query(
     collection(db, path),
     where('ownerId', '==', uid),
-    limit(500)
+    limit(2000)
   );
 
   return onSnapshot(
@@ -416,6 +416,40 @@ export async function updateTransactionInFirestore(
   try {
     await updateDoc(doc(db, 'users', uid, 'transactions', id), updatePayload);
   } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (code === 'not-found' || msg.includes('No document to update')) {
+      try {
+        const mergedTx: Transaction = {
+          ...existingTx,
+          ...updatedData,
+          id,
+          date: sanitizeDateStr(updatedData.date ?? existingTx.date),
+          register: nextRegister,
+          type: nextType,
+          sourceAccount: nextSource,
+          targetAccount: nextTarget,
+          amount: nextAmount,
+          description: clampString(
+            updatedData.description ?? existingTx.description,
+            MAX_DESC_LEN,
+            existingTx.description || 'Cashbook Entry'
+          ),
+          category: clampString(
+            updatedData.category ?? existingTx.category,
+            MAX_CATEGORY_LEN,
+            existingTx.category || 'General'
+          ),
+          status: 'posted',
+          history: nextHistory,
+        };
+        const { payload } = buildCreateTransactionPayload(mergedTx, uid);
+        await setDoc(doc(db, 'users', uid, 'transactions', id), payload);
+        return;
+      } catch (fallbackError) {
+        handleFirestoreError(fallbackError, OperationType.CREATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -447,6 +481,21 @@ export async function reverseTransactionInFirestore(
   try {
     await updateDoc(doc(db, 'users', uid, 'transactions', id), reversePayload);
   } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (code === 'not-found' || msg.includes('No document to update')) {
+      try {
+        const { payload } = buildCreateTransactionPayload(
+          { ...existingTx, id, status: 'posted' },
+          uid
+        );
+        await setDoc(doc(db, 'users', uid, 'transactions', id), payload);
+        await updateDoc(doc(db, 'users', uid, 'transactions', id), reversePayload);
+        return;
+      } catch (fallbackError) {
+        handleFirestoreError(fallbackError, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
