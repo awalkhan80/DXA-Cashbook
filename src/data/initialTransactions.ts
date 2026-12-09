@@ -173,3 +173,20 @@ export const INITIAL_TRANSACTIONS: Transaction[] = [
   buildSuperTx('sm_pay_04', '2026-12-03', 'expense', 'Supermarket Cash', 'Café Expenses', 15, 'Vegetable', 'Café Expenses'),
   buildSuperTx('sm_pay_05', '2026-12-03', 'expense', 'Supermarket Cash', 'Marketing & Customer Reviews', 50, 'Paid to Muhammad Guide', 'Marketing & Customer Reviews'),
 ];
+
+export const DEC_09_TICKET_COUNTER_ENTRIES: Transaction[] = [
+  // Ticket Counter Payments (09-Dec-26) — Total: 11,303.00
+  buildTicketTx('tc_pay_69', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Café Expenses', 30, 'Roti for Café', 'Café Expenses'),
+  buildTicketTx('tc_pay_70', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Utilities & Water', 500, 'Water', 'Utilities & Water'),
+  buildTicketTx('tc_pay_71', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Animal Care', 75, 'Bandage for horse', 'Animal Care'),
+  buildTicketTx('tc_pay_72', '2026-12-09', 'transfer', 'Ticket Counter Cash', 'Supermarket Cash', 2000, 'Supermarket Petty Cash', 'Inter-Register Petty Cash Transfer'),
+  buildTicketTx('tc_pay_73', '2026-12-09', 'shortage', 'Ticket Counter Cash', 'Ticket Counter Cash', 6067, 'Ticket Counter Minus Balance', 'Counter Deficit Settlement'),
+  buildTicketTx('tc_pay_74', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Delivery Charges', 150, 'Delivery Charges of Gear Box from sharjah', 'Delivery Charges'),
+  buildTicketTx('tc_pay_75', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Supermarket Operating Expense', 73, 'Ciggrittes +Dishwashr', 'Supermarket Operating Expense'),
+  buildTicketTx('tc_pay_76', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Café Expenses', 18, 'Burger Buns', 'Café Expenses'),
+  buildTicketTx('tc_pay_77', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Electricity Bills', 1560, 'Electricity Bill of Buggy Station for November till 08th Dec-2026', 'Electricity Bills'),
+  buildTicketTx('tc_pay_78', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Em-Fund', 200, 'Paid to Numan for Em-fund', 'Em-Fund'),
+  buildTicketTx('tc_pay_79', '2026-12-09', 'expense', 'Ticket Counter Cash', 'Buggy Station Maintenance', 630, 'Sign Board Bill', 'Buggy Station Maintenance'),
+];
+
+INITIAL_TRANSACTIONS.push(...DEC_09_TICKET_COUNTER_ENTRIES);

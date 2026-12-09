@@ -252,15 +252,15 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <button
                       type="button"
                       onClick={onSignIn}
-                      title="Auto-connected to Cloud DB — Tap to optionally link Google Account for cross-device sync"
-                      className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-medium"
+                      title="Device-only Cloud DB — Tap to connect the same Google Account on all PCs for cross-PC sync"
+                      className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 font-medium"
                     >
                       {isCloudBusy ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
                       ) : (
-                        <Cloud className="w-3 h-3" />
+                        <Cloud className="w-3 h-3 text-amber-300" />
                       )}
-                      <span>Cloud Auto</span>
+                      <span>This PC</span>
                     </button>
                   ) : (
                     <button
@@ -335,15 +335,15 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <button
                       type="button"
                       onClick={onSignIn}
-                      title="Automatically connected to Firestore Cloud DB. Click to optionally link a Google Account for multi-device sync."
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs text-emerald-300 font-medium transition"
+                      title="Connected to Firestore for THIS browser only. Sign in with the same Google Account on all PCs to share entries across devices."
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs text-amber-200 font-semibold transition"
                     >
                       {isCloudBusy ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <Cloud className="w-3.5 h-3.5" />
+                        <Cloud className="w-3.5 h-3.5 text-amber-300" />
                       )}
-                      <span>Cloud Auto</span>
+                      <span>This PC Only &bull; Sync PCs</span>
                     </button>
                   ) : (
                     <div className="flex items-center space-x-2 pl-2 border-l border-slate-800">

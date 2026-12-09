@@ -7,9 +7,9 @@ import {
   signOut,
   User,
 } from 'firebase/auth';
-import { CloudUpload, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { CloudUpload, Loader2, CheckCircle2, AlertCircle, Laptop } from 'lucide-react';
 import { Transaction } from './types/accounting';
-import { generateJournalEntries, exportToExcel } from './utils/accountingEngine';
+import { generateJournalEntries, exportToExcel, findDuplicateMatches } from './utils/accountingEngine';
 import { Navbar } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
 import { CashbookView } from './components/CashbookView';
@@ -23,7 +23,7 @@ import { AuditTestReportView } from './components/AuditTestReportView';
 import { AddTransactionModal } from './components/AddTransactionModal';
 import { ExcelImportExportModal } from './components/ExcelImportExportModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { INITIAL_TRANSACTIONS } from './data/initialTransactions';
+import { DEC_09_TICKET_COUNTER_ENTRIES, INITIAL_TRANSACTIONS } from './data/initialTransactions';
 import { auth, googleProvider } from './firebase';
 import {
   batchApplyReconciliationToFirestore,
@@ -41,7 +41,11 @@ import {
 const STORAGE_KEY = 'cashledger_transactions_v10';
 const PENDING_UPSERTS_KEY = 'cashledger_pending_upserts_v1';
 const PENDING_DELETES_KEY = 'cashledger_pending_deletes_v1';
+const DEVICE_SYNC_DISMISSED_KEY = 'cashledger_device_sync_notice_dismissed_v1';
+const INITIAL_ID_SET = new Set(INITIAL_TRANSACTIONS.map((t) => t.id));
 const TC_UPDATE_FLAG = 'cashledger_tc_updated_v13';
+const TC_DEC09_UPDATE_FLAG = 'cashledger_tc_dec09_v1';
+const TC_DEC09_CLOUD_FLAG = 'cashledger_tc_dec09_cloud_v1';
 const TC_CLOUD_UPDATE_FLAG = 'cashledger_tc_cloud_updated_v13';
 const SM_UPDATE_FLAG = 'cashledger_sm_updated_v12';
 const LEGACY_KEYS = [
@@ -154,11 +158,24 @@ function loadInitialLocalTransactions(): Transaction[] {
           const updatedSM = INITIAL_TRANSACTIONS.filter((t) => t.register === 'supermarket');
           result = [...result.filter((t) => t && t.register !== 'supermarket'), ...updatedSM];
         }
+        if (!localStorage.getItem(TC_DEC09_UPDATE_FLAG)) {
+          localStorage.setItem(TC_DEC09_UPDATE_FLAG, '1');
+          const existingIds = new Set(result.map((t) => t?.id));
+          const toAdd = DEC_09_TICKET_COUNTER_ENTRIES.filter((entry) => {
+            if (existingIds.has(entry.id)) return false;
+            const dup = findDuplicateMatches(entry, result);
+            return dup.exact.length === 0 && dup.possible.length === 0;
+          });
+          if (toAdd.length > 0) {
+            result = [...result, ...toAdd];
+          }
+        }
         return result;
       }
       return parsed;
     }
     localStorage.setItem(TC_UPDATE_FLAG, '1');
+    localStorage.setItem(TC_DEC09_UPDATE_FLAG, '1');
     localStorage.setItem(SM_UPDATE_FLAG, '1');
   } catch (e) {
     console.error('Error loading saved transactions:', e);
@@ -187,6 +204,14 @@ export default function App() {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
 
+  const [deviceSyncDismissed, setDeviceSyncDismissed] = useState<boolean>(() => {
+    try {
+      return Boolean(sessionStorage.getItem(DEVICE_SYNC_DISMISSED_KEY));
+    } catch {
+      return false;
+    }
+  });
+
   const localTransactionsRef = useRef<Transaction[]>(localTransactions);
   localTransactionsRef.current = localTransactions;
 
@@ -198,6 +223,7 @@ export default function App() {
 
   const pendingUpsertsRef = useRef<Set<string>>(loadPendingIdSet(PENDING_UPSERTS_KEY));
   const pendingDeletesRef = useRef<Set<string>>(loadPendingIdSet(PENDING_DELETES_KEY));
+  const pendingSwitchExtrasRef = useRef<Transaction[]>([]);
   const isFlushingPendingRef = useRef(false);
 
   const commitLocalTransactions = useCallback((next: Transaction[]) => {
@@ -330,7 +356,18 @@ export default function App() {
             setCloudSyncedOnce(true);
             setIsCloudBusy(false);
 
-            const currentLocal = localTransactionsRef.current;
+            let currentLocal = localTransactionsRef.current;
+
+            // Merge any custom local entries carried over when switching from anonymous session to Google account
+            if (pendingSwitchExtrasRef.current.length > 0) {
+              const cloudIds = new Set(items.map((t) => t.id));
+              const extrasToKeep = pendingSwitchExtrasRef.current.filter((t) => t && t.id && !cloudIds.has(t.id));
+              pendingSwitchExtrasRef.current = [];
+              if (extrasToKeep.length > 0) {
+                currentLocal = [...currentLocal, ...extrasToKeep];
+                markPendingUpserts(extrasToKeep.map((t) => t.id));
+              }
+            }
 
             // If the account was not marked seeded yet and Firestore only has partial/no rows
             // (e.g., an entry was saved before initial seed), preserve existing local rows and mark them to sync
@@ -452,23 +489,81 @@ export default function App() {
     };
   }, [uid, accountReady, cloudSyncedOnce, isOnline, pendingSyncVersion, clearPendingUpserts, clearPendingDeletes]);
 
+  // One-time backfill of Dec 09 Ticket Counter entries for already-seeded Cloud accounts
+  const dec09CloudSyncStartedRef = useRef(false);
+  useEffect(() => {
+    if (!uid || !accountReady || !cloudSyncedOnce || !seededDefaultLedger || !isOnline) return;
+    if (dec09CloudSyncStartedRef.current) return;
+    if (cloudTransactions.length === 0) return;
+
+    let alreadyRan = false;
+    try {
+      alreadyRan = Boolean(localStorage.getItem(TC_DEC09_CLOUD_FLAG));
+    } catch {
+      alreadyRan = false;
+    }
+    if (alreadyRan) return;
+
+    const cloudIds = new Set(cloudTransactions.map((t) => t.id));
+    const missingEntries = DEC_09_TICKET_COUNTER_ENTRIES.filter((entry) => {
+      if (cloudIds.has(entry.id)) return false;
+      const dup = findDuplicateMatches(entry, cloudTransactions);
+      return dup.exact.length === 0 && dup.possible.length === 0;
+    });
+
+    try {
+      localStorage.setItem(TC_DEC09_CLOUD_FLAG, '1');
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (missingEntries.length === 0) return;
+    dec09CloudSyncStartedRef.current = true;
+
+    (async () => {
+      setIsCloudBusy(true);
+      try {
+        await batchSaveTransactionsToFirestore(uid, missingEntries, false);
+        setSyncMessage(`Updated ${missingEntries.length} Ticket Counter entries (09-Dec-26) in Cloud Database.`);
+      } catch (err) {
+        dec09CloudSyncStartedRef.current = false;
+        try {
+          localStorage.removeItem(TC_DEC09_CLOUD_FLAG);
+        } catch {
+          // Ignore
+        }
+        if (isFatalCloudError(err)) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        }
+      } finally {
+        setIsCloudBusy(false);
+      }
+    })();
+  }, [uid, accountReady, cloudSyncedOnce, seededDefaultLedger, isOnline, cloudTransactions]);
+
   const handleSignIn = useCallback(async () => {
     setAuthNotice(null);
     try {
       if (auth.currentUser && auth.currentUser.isAnonymous) {
         try {
           await linkWithPopup(auth.currentUser, googleProvider);
-          setSyncMessage('Linked your Google Account for cross-device Cloud sync.');
+          setSyncMessage('Linked your Google Account for live cross-PC Cloud sync.');
           return;
         } catch (linkErr) {
           const linkCode = (linkErr as { code?: string })?.code || '';
           if (linkCode !== 'auth/credential-already-in-use') {
             throw linkErr;
           }
+          // Preserve custom entries added on this PC while anonymous before switching to the existing Google account
+          pendingSwitchExtrasRef.current = localTransactionsRef.current.filter(
+            (t) => t && t.id && !INITIAL_ID_SET.has(t.id)
+          );
         }
       }
       await signInWithPopup(auth, googleProvider);
+      setSyncMessage('Signed in to Google Account — live cross-PC sync is now active.');
     } catch (err) {
+      pendingSwitchExtrasRef.current = [];
       const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
       if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
@@ -1002,6 +1097,46 @@ export default function App() {
       />
 
       <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 mt-4 sm:mt-6 space-y-4">
+        {/* Device-Only vs Cross-PC Sync clarity banner for Anonymous sessions */}
+        {authReady && user?.isAnonymous && !deviceSyncDismissed && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl px-4 py-3 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-sm">
+            <div className="flex items-start gap-2.5">
+              <Laptop className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold text-amber-950">
+                  This PC is in Device-Only Cloud Mode (not synced with your other PC)
+                </div>
+                <p className="text-xs text-amber-800 mt-0.5">
+                  Automatic zero-login sync keeps a separate database per browser. To see entries made on your other PC, connect the <strong>same Google Account</strong> on both PCs.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              <button
+                type="button"
+                onClick={handleSignIn}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs transition shadow-sm"
+              >
+                Sync Across PCs (Google)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeviceSyncDismissed(true);
+                  try {
+                    sessionStorage.setItem(DEVICE_SYNC_DISMISSED_KEY, '1');
+                  } catch {
+                    // Ignore storage error
+                  }
+                }}
+                className="px-2.5 py-2 rounded-xl text-xs font-semibold text-amber-800 hover:bg-amber-100 transition"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Dismissible Cloud Auth notice shown only if user manually triggers Google Sync and hits an error */}
         {authNotice && (
           <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs sm:text-sm flex items-start justify-between gap-3">
