@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Transaction, TransactionType } from '../types/accounting';
-import { calculateBalances } from '../utils/accountingEngine';
+import { calculateBalances, findDuplicateMatches } from '../utils/accountingEngine';
 import { PlusCircle, AlertTriangle, Edit3, Trash2, X } from 'lucide-react';
 
 interface AddTransactionModalProps {
@@ -102,6 +102,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [customCategory, setCustomCategory] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [allowNegative, setAllowNegative] = useState(false);
+  const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [validationError, setValidationError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -110,6 +111,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
     setValidationError('');
     setConfirmDelete(false);
+    setAllowDuplicate(false);
 
     if (editingTransaction) {
       const txType = editingTransaction.type || 'expense';
@@ -147,6 +149,35 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setAllowNegative(false);
     }
   }, [editingTransaction, isOpen]);
+
+  const resolvedCategoryPreview = category === CUSTOM_CATEGORY_VALUE
+    ? (customCategory.trim() || (CATEGORY_OPTIONS_BY_TYPE[type] || CATEGORY_OPTIONS_BY_TYPE.expense)[0])
+    : category;
+
+  const numAmountPreview = Number(String(amount).replace(/,/g, '.')) || 0;
+
+  const duplicateMatches = useMemo(() => {
+    const descPreview = description.trim() || `${resolvedCategoryPreview} entry`;
+    return findDuplicateMatches(
+      {
+        date,
+        register,
+        type,
+        amount: numAmountPreview,
+        category: resolvedCategoryPreview,
+        description: descPreview,
+      },
+      transactions,
+      editingTransaction?.id
+    );
+  }, [date, register, type, numAmountPreview, resolvedCategoryPreview, description, transactions, editingTransaction]);
+
+  const allDuplicateCandidates = [...duplicateMatches.exact, ...duplicateMatches.possible];
+  const hasDuplicateAlert = allDuplicateCandidates.length > 0;
+
+  useEffect(() => {
+    setAllowDuplicate(false);
+  }, [date, register, numAmountPreview, resolvedCategoryPreview, description]);
 
   if (!isOpen) return null;
 
@@ -208,6 +239,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
     if (!editingTransaction && willBeNegative && !allowNegative) {
       setValidationError('Please tick "Explicitly approve negative balance" above to post this entry.');
+      return;
+    }
+
+    if (hasDuplicateAlert && !allowDuplicate) {
+      setValidationError('Duplicate entry detected. Review the alert above or tick "Allow posting this duplicate entry" to continue.');
       return;
     }
 
@@ -413,6 +449,39 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               />
             )}
           </div>
+
+          {hasDuplicateAlert && (
+            <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-3.5 text-amber-950 text-xs space-y-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-amber-900">
+                    {duplicateMatches.exact.length > 0
+                      ? 'Duplicate Entry Alert: Exact matching entry already exists!'
+                      : 'Possible Duplicate Entry Alert: Matching date, register & amount found'}
+                  </div>
+                  <div className="mt-1 space-y-1 text-[11px] text-amber-800">
+                    {allDuplicateCandidates.slice(0, 3).map((dup) => (
+                      <div key={dup.id} className="bg-white/80 rounded-lg px-2.5 py-1.5 border border-amber-200">
+                        <span className="font-mono font-semibold">{dup.date}</span> &bull;{' '}
+                        <span className="font-semibold">{dup.description}</span> ({dup.category}) &mdash;{' '}
+                        <span className="font-bold">AED {(Number(dup.amount) || 0).toFixed(2)}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <label className="flex items-center mt-2.5 font-semibold text-amber-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowDuplicate}
+                      onChange={(e) => { setAllowDuplicate(e.target.checked); setValidationError(''); }}
+                      className="mr-2 w-4 h-4 rounded border-amber-400 text-amber-600"
+                    />
+                    Allow posting this duplicate entry anyway
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Description / Particulars</label>

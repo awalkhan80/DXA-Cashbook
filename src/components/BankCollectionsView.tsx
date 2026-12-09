@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Transaction } from '../types/accounting';
-import { Landmark, Coffee, Camera, Popcorn, IceCream, GlassWater, Sparkles, ArrowRight } from 'lucide-react';
+import { findDuplicateMatches } from '../utils/accountingEngine';
+import { Landmark, Coffee, Camera, Popcorn, IceCream, GlassWater, Sparkles, ArrowRight, AlertTriangle } from 'lucide-react';
 
 interface BankCollectionsViewProps {
   transactions: Transaction[];
@@ -12,6 +13,8 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [description, setDescription] = useState('');
+  const [allowDuplicate, setAllowDuplicate] = useState(false);
+  const [dupError, setDupError] = useState('');
 
   const counters = [
     { name: 'Café Collections', icon: Coffee, desc: 'Café counter cash transfer', register: 'supermarket' as const },
@@ -22,9 +25,33 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
     { name: 'Necklace Collections', icon: Sparkles, desc: 'Necklace counter sales transfer', register: 'supermarket' as const },
   ];
 
+  const duplicateMatches = useMemo(() => {
+    const amt = Number(amount) || 0;
+    if (amt <= 0) return { exact: [], possible: [] };
+    const counterObj = counters.find(c => c.name === selectedCounter);
+    return findDuplicateMatches(
+      {
+        date,
+        register: counterObj ? counterObj.register : 'supermarket',
+        type: 'counter_collection',
+        amount: amt,
+        category: 'Counter Collections',
+        description: description.trim() || `Transfer from ${selectedCounter}`,
+      },
+      transactions
+    );
+  }, [date, selectedCounter, amount, description, transactions]);
+
+  const dupList = [...duplicateMatches.exact, ...duplicateMatches.possible];
+
   const handleSubmitCollection = (e: React.FormEvent) => {
     e.preventDefault();
     if (!amount || Number(amount) <= 0) return;
+
+    if (dupList.length > 0 && !allowDuplicate) {
+      setDupError('Duplicate collection alert: tick "Allow posting this duplicate collection" below to continue.');
+      return;
+    }
 
     const counterObj = counters.find(c => c.name === selectedCounter);
 
@@ -46,6 +73,8 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
 
     setAmount('');
     setDescription('');
+    setAllowDuplicate(false);
+    setDupError('');
   };
 
   const collectionTxs = transactions.filter(t => t.type === 'counter_collection' || t.type === 'bank_withdrawal');
@@ -118,6 +147,37 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
               />
             </div>
+
+            {dupList.length > 0 && (
+              <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-3 text-xs text-amber-950 space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-bold text-amber-900">
+                      Duplicate Collection Alert ({dupList.length} match)
+                    </div>
+                    <div className="text-[11px] text-amber-800 mt-0.5">
+                      {dupList[0].date} &bull; {dupList[0].description} &mdash; AED {(Number(dupList[0].amount) || 0).toFixed(2)}
+                    </div>
+                    <label className="flex items-center mt-2 font-semibold text-amber-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowDuplicate}
+                        onChange={(e) => { setAllowDuplicate(e.target.checked); setDupError(''); }}
+                        className="mr-2 w-4 h-4 rounded border-amber-400 text-amber-600"
+                      />
+                      Allow posting this duplicate collection
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {dupError && (
+              <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-3 py-2 text-xs font-semibold">
+                {dupError}
+              </div>
+            )}
 
             <button
               type="submit"

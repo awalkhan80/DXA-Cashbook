@@ -138,18 +138,113 @@ export function calculateBalances(transactions: Transaction[]) {
 }
 
 /**
+ * Find matching posted duplicate transactions for a candidate entry.
+ * Matches exact reference/invoice (same register & amount) or same register + date + amount + description/category.
+ */
+export function findDuplicateMatches(
+  candidate: Partial<Transaction>,
+  existingTransactions: Transaction[],
+  excludeId?: string
+): { exact: Transaction[]; possible: Transaction[] } {
+  if (!Array.isArray(existingTransactions)) {
+    return { exact: [], possible: [] };
+  }
+
+  const candAmount = Number(candidate.amount) || 0;
+  const candDate = String(candidate.date || '').trim();
+  const candRegister = candidate.register;
+  const candDesc = String(candidate.description || '').trim().toLowerCase();
+  const candCategory = String(candidate.category || '').trim().toLowerCase();
+  const candRef = String(candidate.referenceId || '').trim().toLowerCase();
+  const candInv = String(candidate.invoiceNumber || '').trim().toLowerCase();
+
+  if (candAmount <= 0 || !candDate) {
+    return { exact: [], possible: [] };
+  }
+
+  const exact: Transaction[] = [];
+  const possible: Transaction[] = [];
+
+  for (const existing of existingTransactions) {
+    if (!existing || existing.status !== 'posted') continue;
+    if (excludeId && existing.id === excludeId) continue;
+    if (candRegister && existing.register !== candRegister) continue;
+
+    const sameAmount = Math.abs((Number(existing.amount) || 0) - candAmount) < 0.01;
+    if (!sameAmount) continue;
+
+    const exRef = String(existing.referenceId || '').trim().toLowerCase();
+    const exInv = String(existing.invoiceNumber || '').trim().toLowerCase();
+    if ((candRef && exRef && candRef === exRef) || (candInv && exInv && candInv === exInv)) {
+      exact.push(existing);
+      continue;
+    }
+
+    if (existing.date !== candDate) continue;
+
+    const exDesc = String(existing.description || '').trim().toLowerCase();
+    const exCategory = String(existing.category || '').trim().toLowerCase();
+
+    if (candDesc && exDesc && candDesc === exDesc) {
+      exact.push(existing);
+    } else if (candCategory && exCategory && candCategory === exCategory) {
+      possible.push(existing);
+    } else if (!candDesc) {
+      possible.push(existing);
+    }
+  }
+
+  return { exact, possible };
+}
+
+/**
+ * Find IDs of posted transactions that appear more than once (exact duplicate entries in ledger).
+ */
+export function findExistingDuplicateIds(transactions: Transaction[]): Set<string> {
+  const duplicateIds = new Set<string>();
+  if (!Array.isArray(transactions)) return duplicateIds;
+
+  const bySignature = new Map<string, string[]>();
+  const byRef = new Map<string, string[]>();
+
+  for (const t of transactions) {
+    if (!t || t.status !== 'posted') continue;
+    const amtKey = (Number(t.amount) || 0).toFixed(2);
+    const descKey = String(t.description || '').trim().toLowerCase();
+    const sig = `${t.register}|${t.date}|${amtKey}|${descKey}`;
+    const list = bySignature.get(sig) || [];
+    list.push(t.id);
+    bySignature.set(sig, list);
+
+    const refKey = String(t.referenceId || '').trim().toLowerCase();
+    if (refKey) {
+      const rSig = `${t.register}|ref:${refKey}|${amtKey}`;
+      const rList = byRef.get(rSig) || [];
+      rList.push(t.id);
+      byRef.set(rSig, rList);
+    }
+  }
+
+  for (const ids of bySignature.values()) {
+    if (ids.length > 1) {
+      ids.forEach((id) => duplicateIds.add(id));
+    }
+  }
+  for (const ids of byRef.values()) {
+    if (ids.length > 1) {
+      ids.forEach((id) => duplicateIds.add(id));
+    }
+  }
+
+  return duplicateIds;
+}
+
+/**
  * Detect duplicate transactions in array
  */
 export function detectDuplicate(newTx: Partial<Transaction>, existingTransactions: Transaction[]): boolean {
-  if (!Array.isArray(existingTransactions)) return false;
-  return existingTransactions.some(existing => 
-    existing &&
-    existing.status === 'posted' &&
-    existing.date === newTx.date &&
-    Math.abs((Number(existing.amount) || 0) - (Number(newTx.amount) || 0)) < 0.001 &&
-    (existing.description || '').trim().toLowerCase() === (newTx.description || '').trim().toLowerCase() &&
-    existing.register === newTx.register
-  );
+  const { exact } = findDuplicateMatches(newTx, existingTransactions);
+  return exact.length > 0;
 }
 
 /**

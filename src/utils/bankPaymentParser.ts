@@ -176,13 +176,39 @@ export function checkBankPaymentDuplicate(
   });
 }
 
+export function markStagedDuplicates(
+  stagedRows: StagedBankPayment[],
+  existingTransactions: Transaction[]
+): StagedBankPayment[] {
+  const seenInBatch = new Set<string>();
+  return stagedRows.map((row) => {
+    const matchesExisting = checkBankPaymentDuplicate(row, existingTransactions);
+    const refKey = row.reference.trim().toLowerCase();
+    const descKey = row.description.trim().toLowerCase();
+    const amtKey = (Number(row.amount) || 0).toFixed(2);
+    const sigKey = `${row.date}|${amtKey}|${descKey}`;
+    const refSig = refKey ? `ref|${refKey}|${amtKey}` : '';
+
+    const matchesBatch = seenInBatch.has(sigKey) || (refSig ? seenInBatch.has(refSig) : false);
+    seenInBatch.add(sigKey);
+    if (refSig) seenInBatch.add(refSig);
+
+    const isDup = matchesExisting || matchesBatch;
+    return {
+      ...row,
+      isDuplicate: isDup,
+      selected: isDup ? false : row.selected,
+    };
+  });
+}
+
 export function stageImageExtractedRows(
   rows: BankImageRowInput[],
   bankAccount: string,
   existingTransactions: Transaction[]
 ): StagedBankPayment[] {
   const ts = Date.now();
-  return rows
+  const mapped = rows
     .filter((r) => Number(r.amount) > 0)
     .map((r, idx) => {
       const amount = Math.round(Number(r.amount) * 100) / 100;
@@ -208,12 +234,10 @@ export function stageImageExtractedRows(
         sourceKind: 'image',
         confidenceNote: r.confidenceNote,
       };
-      staged.isDuplicate = checkBankPaymentDuplicate(staged, existingTransactions);
-      if (staged.isDuplicate) {
-        staged.selected = false;
-      }
       return staged;
     });
+
+  return markStagedDuplicates(mapped, existingTransactions);
 }
 
 export async function parseBankExcelFile(
@@ -344,13 +368,13 @@ export async function parseBankExcelFile(
         amount: paymentAmount,
         sourceKind: 'excel',
       };
-      staged.isDuplicate = checkBankPaymentDuplicate(staged, existingTransactions);
-      if (staged.isDuplicate) {
-        staged.selected = false;
-      }
       stagedRows.push(staged);
     }
   }
 
-  return { rows: stagedRows, sheetNames, skippedCreditCount };
+  return {
+    rows: markStagedDuplicates(stagedRows, existingTransactions),
+    sheetNames,
+    skippedCreditCount,
+  };
 }

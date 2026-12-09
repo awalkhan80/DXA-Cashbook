@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Transaction } from '../types/accounting';
-import { ReceiptText, PlusCircle, Building, FileText } from 'lucide-react';
+import { findDuplicateMatches } from '../utils/accountingEngine';
+import { ReceiptText, PlusCircle, Building, FileText, AlertTriangle } from 'lucide-react';
 
 interface VatExpensesViewProps {
   transactions: Transaction[];
@@ -16,10 +17,37 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
   const [receiptReference, setReceiptReference] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [description, setDescription] = useState('');
+  const [allowDuplicate, setAllowDuplicate] = useState(false);
+  const [dupError, setDupError] = useState('');
+
+  const duplicateMatches = useMemo(() => {
+    const amt = Number(amount) || 0;
+    if (amt <= 0) return { exact: [], possible: [] };
+    return findDuplicateMatches(
+      {
+        date,
+        register,
+        type: 'expense',
+        amount: amt,
+        category,
+        description: description.trim() || `Expense to ${supplierName || category}`,
+        invoiceNumber: invoiceNumber.trim() || undefined,
+        referenceId: receiptReference.trim() || undefined,
+      },
+      transactions
+    );
+  }, [date, register, amount, category, description, supplierName, invoiceNumber, receiptReference, transactions]);
+
+  const dupList = [...duplicateMatches.exact, ...duplicateMatches.possible];
 
   const handleExpenseSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!amount || Number(amount) <= 0) return;
+
+    if (dupList.length > 0 && !allowDuplicate) {
+      setDupError('Duplicate expense alert: tick "Allow posting this duplicate expense" below to proceed.');
+      return;
+    }
 
     onAddTransaction({
       date,
@@ -45,6 +73,8 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
     setInvoiceNumber('');
     setReceiptReference('');
     setDescription('');
+    setAllowDuplicate(false);
+    setDupError('');
   };
 
   const expenseTxs = transactions.filter(t => t.type === 'expense');
@@ -172,6 +202,37 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
               />
             </div>
+
+            {dupList.length > 0 && (
+              <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-3 text-xs text-amber-950 space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-bold text-amber-900">
+                      Duplicate Expense Alert ({dupList.length} match)
+                    </div>
+                    <div className="text-[11px] text-amber-800 mt-0.5">
+                      {dupList[0].date} &bull; {dupList[0].description} &mdash; AED {(Number(dupList[0].amount) || 0).toFixed(2)}
+                    </div>
+                    <label className="flex items-center mt-2 font-semibold text-amber-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowDuplicate}
+                        onChange={(e) => { setAllowDuplicate(e.target.checked); setDupError(''); }}
+                        className="mr-2 w-4 h-4 rounded border-amber-400 text-amber-600"
+                      />
+                      Allow posting this duplicate expense
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {dupError && (
+              <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-3 py-2 text-xs font-semibold">
+                {dupError}
+              </div>
+            )}
 
             <button
               type="submit"

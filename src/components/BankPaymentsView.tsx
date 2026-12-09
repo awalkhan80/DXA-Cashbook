@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BarChart3,
   Building2,
   Calendar,
@@ -23,12 +24,17 @@ import {
   X,
 } from 'lucide-react';
 import { Transaction } from '../types/accounting';
-import { generateJournalEntries } from '../utils/accountingEngine';
+import {
+  findDuplicateMatches,
+  findExistingDuplicateIds,
+  generateJournalEntries,
+} from '../utils/accountingEngine';
 import { sanitizeId } from '../services/firestoreLedger';
 import {
   BANK_PAYMENT_CATEGORIES,
   BankImageRowInput,
   StagedBankPayment,
+  markStagedDuplicates,
   parseBankExcelFile,
   stageImageExtractedRows,
 } from '../utils/bankPaymentParser';
@@ -83,6 +89,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
   const [mDescription, setMDescription] = useState('');
   const [mVat, setMVat] = useState('');
   const [mAmount, setMAmount] = useState('');
+  const [allowManualDuplicate, setAllowManualDuplicate] = useState(false);
 
   // Report Filters & Sub-tabs
   const [startDate, setStartDate] = useState('');
@@ -91,6 +98,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
   const [bankFilter, setBankFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [includeReversed, setIncludeReversed] = useState(false);
+  const [onlyDuplicates, setOnlyDuplicates] = useState(false);
   const [reportTab, setReportTab] = useState<'ledger' | 'category' | 'daily'>('ledger');
   const [txPendingDelete, setTxPendingDelete] = useState<Transaction | null>(null);
 
@@ -119,11 +127,36 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
     return Array.from(s).sort((a, b) => a.localeCompare(b));
   }, [allBankPayments]);
 
+  const existingDuplicateIds = useMemo(
+    () => findExistingDuplicateIds(allBankPayments),
+    [allBankPayments]
+  );
+
+  const manualDuplicateMatches = useMemo(() => {
+    const amt = Math.round(Number(mAmount) * 100) / 100;
+    if (!showManualForm || amt <= 0) return { exact: [], possible: [] };
+    return findDuplicateMatches(
+      {
+        date: mDate,
+        register: 'bank_payment',
+        type: 'expense',
+        amount: amt,
+        category: mCategory,
+        description: mDescription.trim() || mPayee.trim() || `${mCategory} via Bank`,
+        referenceId: mRef.trim() || undefined,
+      },
+      allBankPayments
+    );
+  }, [showManualForm, mAmount, mDate, mCategory, mDescription, mPayee, mRef, allBankPayments]);
+
+  const manualDuplicateList = [...manualDuplicateMatches.exact, ...manualDuplicateMatches.possible];
+
   const filteredPayments = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return allBankPayments
       .filter((t) => {
         if (!includeReversed && t.status !== 'posted') return false;
+        if (onlyDuplicates && existingDuplicateIds.size > 0 && !existingDuplicateIds.has(t.id)) return false;
         if (startDate && t.date < startDate) return false;
         if (endDate && t.date > endDate) return false;
         if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
@@ -139,7 +172,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         if (d !== 0) return d;
         return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
       });
-  }, [allBankPayments, includeReversed, startDate, endDate, categoryFilter, bankFilter, searchTerm]);
+  }, [allBankPayments, includeReversed, onlyDuplicates, existingDuplicateIds, startDate, endDate, categoryFilter, bankFilter, searchTerm]);
 
   const postedFiltered = useMemo(
     () => filteredPayments.filter((t) => t.status === 'posted'),
@@ -299,15 +332,24 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
   };
 
   const updateStagedRow = (tempId: string, patch: Partial<StagedBankPayment>) => {
-    setStagedRows((prev) =>
-      prev.map((row) => (row.tempId === tempId ? { ...row, ...patch } : row))
-    );
+    setStagedRows((prev) => {
+      const updated = prev.map((row) => (row.tempId === tempId ? { ...row, ...patch } : row));
+      if ('selected' in patch && Object.keys(patch).length === 1) {
+        return updated;
+      }
+      return markStagedDuplicates(updated, allBankPayments);
+    });
   };
 
   const removeStagedRow = (tempId: string) => {
-    setStagedRows((prev) => prev.filter((r) => r.tempId !== tempId));
+    setStagedRows((prev) => markStagedDuplicates(prev.filter((r) => r.tempId !== tempId), allBankPayments));
   };
 
+  const removeAllDuplicateStagedRows = () => {
+    setStagedRows((prev) => prev.filter((r) => !r.isDuplicate));
+  };
+
+  const stagedDuplicateCount = stagedRows.filter((r) => r.isDuplicate).length;
   const selectedStagedRows = stagedRows.filter((r) => r.selected && r.amount > 0);
 
   const handleApproveAndSaveStaged = async () => {
@@ -376,6 +418,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
       return;
     }
 
+    if (manualDuplicateList.length > 0 && !allowManualDuplicate) {
+      setUploadError('Duplicate bank payment detected. Review the duplicate alert inside the form or check "Allow duplicate bank payment" to proceed.');
+      return;
+    }
+
     setUploadError(null);
     setIsSavingBatch(true);
     try {
@@ -409,6 +456,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
       setMDescription('');
       setMVat('');
       setMAmount('');
+      setAllowManualDuplicate(false);
       setShowManualForm(false);
       setSaveSuccessNote(`Saved bank payment of AED ${amt.toFixed(2)} to ${cat}.`);
     } catch (err) {
@@ -439,6 +487,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
     setBankFilter('all');
     setSearchTerm('');
     setIncludeReversed(false);
+    setOnlyDuplicates(false);
   };
 
   return (
@@ -745,6 +794,35 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
             </div>
           </div>
 
+          {manualDuplicateList.length > 0 && (
+            <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-3.5 text-xs text-amber-950 space-y-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="flex-1 min-w-0">
+                  <div className="font-bold text-amber-900">
+                    Duplicate Bank Payment Alert: {manualDuplicateList.length} matching saved entry found!
+                  </div>
+                  <div className="mt-1 space-y-1 text-[11px] text-amber-800">
+                    {manualDuplicateList.slice(0, 2).map((dup) => (
+                      <div key={dup.id} className="bg-white/80 rounded-lg px-2.5 py-1 border border-amber-200">
+                        <span className="font-mono font-semibold">{dup.date}</span> &bull; {dup.description} ({dup.category}) &mdash; <span className="font-bold">AED {(Number(dup.amount) || 0).toFixed(2)}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <label className="flex items-center mt-2 font-semibold text-amber-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowManualDuplicate}
+                      onChange={(e) => setAllowManualDuplicate(e.target.checked)}
+                      className="mr-2 w-4 h-4 rounded border-amber-400 text-amber-600"
+                    />
+                    Allow saving this duplicate bank payment
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -768,6 +846,23 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
       {/* Staging Review & Approval Queue */}
       {stagedRows.length > 0 && (
         <div className="bg-white rounded-2xl border-2 border-blue-200 shadow-sm overflow-hidden">
+          {stagedDuplicateCount > 0 && (
+            <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-amber-900">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  <span className="font-bold">Duplicate Entry Alert:</span> {stagedDuplicateCount} staged row{stagedDuplicateCount === 1 ? '' : 's'} already exist in your Bank Payments Ledger or repeat inside this upload (unchecked by default).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={removeAllDuplicateStagedRows}
+                className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shrink-0"
+              >
+                Remove {stagedDuplicateCount} Duplicate{stagedDuplicateCount === 1 ? '' : 's'}
+              </button>
+            </div>
+          )}
           <div className="p-4 sm:p-5 bg-blue-50/70 border-b border-blue-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="flex items-start gap-3">
               {imagePreviewUrl && (
@@ -984,6 +1079,32 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         </div>
       )}
 
+      {/* Existing Ledger Duplicate Alert Banner */}
+      {existingDuplicateIds.size > 0 && (
+        <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl px-4 py-3 text-xs sm:text-sm text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 shadow-sm">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+            <div>
+              <span className="font-bold">Duplicate Entry Alert:</span> {existingDuplicateIds.size} saved bank payment rows share identical date/amount/description or reference ID.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setOnlyDuplicates((prev) => !prev);
+              setReportTab('ledger');
+            }}
+            className={`self-start sm:self-auto px-3.5 py-1.5 rounded-xl font-bold text-xs transition shrink-0 ${
+              onlyDuplicates
+                ? 'bg-amber-700 text-white'
+                : 'bg-amber-200 hover:bg-amber-300 text-amber-950'
+            }`}
+          >
+            {onlyDuplicates ? 'Show All Bank Payments' : `View ${existingDuplicateIds.size} Duplicates`}
+          </button>
+        </div>
+      )}
+
       {/* Report Filters */}
       <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -992,6 +1113,17 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
             <span>Bank Payments Report Filters</span>
           </div>
           <div className="flex items-center gap-3">
+            {existingDuplicateIds.size > 0 && (
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={onlyDuplicates}
+                  onChange={(e) => setOnlyDuplicates(e.target.checked)}
+                  className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                />
+                <span>Duplicates Only ({existingDuplicateIds.size})</span>
+              </label>
+            )}
             <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
@@ -1196,6 +1328,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700">
                           {tx.sourceAccount}
                         </span>
+                        {existingDuplicateIds.has(tx.id) && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                            Duplicate
+                          </span>
+                        )}
                         {tx.status === 'reversed' && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
                             reversed
@@ -1286,15 +1423,26 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredPayments.map((tx) => (
+                  filteredPayments.map((tx) => {
+                    const isDupRow = existingDuplicateIds.has(tx.id);
+                    return (
                     <tr
                       key={tx.id}
                       className={`hover:bg-slate-50/70 transition ${
+                        isDupRow ? 'bg-amber-50/60' : ''
+                      } ${
                         tx.status === 'reversed' ? 'opacity-50 line-through' : ''
                       }`}
                     >
                       <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
-                        {tx.date}
+                        <div className="flex items-center gap-1.5">
+                          <span>{tx.date}</span>
+                          {isDupRow && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-sans font-bold">
+                              Dup
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
@@ -1356,7 +1504,8 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
                         </div>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>

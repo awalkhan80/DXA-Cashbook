@@ -22,6 +22,7 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
   const [sheetNames, setSheetNames] = useState<string[]>([]);
   const [fileName, setFileName] = useState('');
   const [duplicateCount, setDuplicateCount] = useState(0);
+  const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [isImported, setIsImported] = useState(false);
   const [parseError, setParseError] = useState('');
 
@@ -47,6 +48,7 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
 
       setParsedData(marked);
       setDuplicateCount(dupes);
+      setSkipDuplicates(true);
       setIsImported(false);
     } catch (err) {
       console.error('Error parsing Excel:', err);
@@ -54,8 +56,11 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
     }
   };
 
+  const rowsToImport = skipDuplicates ? parsedData.filter((t) => !t.isDuplicate) : parsedData;
+
   const handleConfirmImport = () => {
-    onImportTransactions(parsedData);
+    if (rowsToImport.length === 0) return;
+    onImportTransactions(rowsToImport);
     setIsImported(true);
     setTimeout(() => {
       onClose();
@@ -94,15 +99,26 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
 
           {parsedData.length > 0 && (
             <div className="space-y-4">
-              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between text-xs text-emerald-800">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-emerald-800">
                 <div>
                   <span className="font-bold">Successfully Parsed:</span> {parsedData.length} transactions found across sheets: {sheetNames.join(', ')}.
                   {duplicateCount > 0 && (
                     <div className="text-amber-700 font-semibold mt-1 flex items-center">
-                      <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" /> {duplicateCount} potential duplicate transactions detected.
+                      <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" /> Duplicate Entry Alert: {duplicateCount} potential duplicate transactions detected.
                     </div>
                   )}
                 </div>
+                {duplicateCount > 0 && (
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-amber-900 bg-amber-100/80 border border-amber-300 px-3 py-1.5 rounded-lg cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={skipDuplicates}
+                      onChange={(e) => setSkipDuplicates(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-600"
+                    />
+                    <span>Skip {duplicateCount} Duplicates</span>
+                  </label>
+                )}
               </div>
 
               <div className="max-h-60 overflow-auto border border-slate-200 rounded-xl">
@@ -162,9 +178,10 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
               {parsedData.length > 0 && !isImported && (
                 <button
                   onClick={handleConfirmImport}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold text-xs hover:bg-emerald-500 shadow-sm"
+                  disabled={rowsToImport.length === 0}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 disabled:opacity-50 text-white font-semibold text-xs hover:bg-emerald-500 shadow-sm"
                 >
-                  Confirm Import ({parsedData.length} items)
+                  Confirm Import ({rowsToImport.length} items)
                 </button>
               )}
             </div>

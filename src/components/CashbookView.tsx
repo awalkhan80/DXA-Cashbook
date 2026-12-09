@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Transaction } from '../types/accounting';
-import { calculateBalances } from '../utils/accountingEngine';
-import { Ticket, Store, PlusCircle, Search, History, RotateCcw, AlertCircle, Edit3, Database, Trash2, X } from 'lucide-react';
+import { calculateBalances, findExistingDuplicateIds } from '../utils/accountingEngine';
+import { Ticket, Store, PlusCircle, Search, History, RotateCcw, AlertCircle, AlertTriangle, Edit3, Database, Trash2, X } from 'lucide-react';
 
 interface CashbookViewProps {
   transactions: Transaction[];
@@ -27,15 +27,24 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
   const [selectedTxForJournal, setSelectedTxForJournal] = useState<Transaction | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [txPendingDelete, setTxPendingDelete] = useState<Transaction | null>(null);
+  const [onlyDuplicates, setOnlyDuplicates] = useState(false);
 
   const safeTransactions = Array.isArray(transactions) ? transactions : [];
-  const registerTransactionsCount = register === 'all'
-    ? safeTransactions.length
-    : safeTransactions.filter(t => t && t.register === register).length;
+  const registerScoped = register === 'all'
+    ? safeTransactions
+    : safeTransactions.filter(t => t && t.register === register);
+
+  const duplicateIds = useMemo(
+    () => findExistingDuplicateIds(registerScoped),
+    [registerScoped]
+  );
+
+  const registerTransactionsCount = registerScoped.length;
 
   const filteredTransactions = safeTransactions.filter(t => {
     if (!t) return false;
     if (register !== 'all' && t.register !== register) return false;
+    if (onlyDuplicates && duplicateIds.size > 0 && !duplicateIds.has(t.id)) return false;
     if (typeFilter !== 'all' && t.type !== typeFilter) return false;
     if (searchTerm && !String(t.description || '').toLowerCase().includes(searchTerm.toLowerCase()) && !String(t.category || '').toLowerCase().includes(searchTerm.toLowerCase())) {
       return false;
@@ -110,6 +119,29 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
         </div>
       </div>
 
+      {/* Duplicate Entry Alert Banner */}
+      {duplicateIds.size > 0 && (
+        <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl px-4 py-3 text-xs sm:text-sm text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 shadow-sm">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+            <div>
+              <span className="font-bold">Duplicate Entry Alert:</span> {duplicateIds.size} entries in {register === 'all' ? 'the ledger' : title} have matching date, amount, and description.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOnlyDuplicates((prev) => !prev)}
+            className={`self-start sm:self-auto px-3.5 py-1.5 rounded-xl font-bold text-xs transition shrink-0 ${
+              onlyDuplicates
+                ? 'bg-amber-700 text-white'
+                : 'bg-amber-200 hover:bg-amber-300 text-amber-950'
+            }`}
+          >
+            {onlyDuplicates ? 'Show All Entries' : `Show ${duplicateIds.size} Duplicates`}
+          </button>
+        </div>
+      )}
+
       {/* Filters & Search */}
       <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="relative w-full sm:w-80">
@@ -175,6 +207,11 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                             ? 'Bank Payment'
                             : 'Supermarket'}
                       </span>
+                      {duplicateIds.has(tx.id) && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                          Duplicate
+                        </span>
+                      )}
                       {tx.status === 'reversed' && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700">
                           reversed
@@ -270,9 +307,20 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredTransactions.map((tx) => (
-                  <tr key={tx.id} className={`hover:bg-slate-50/80 transition ${tx.status === 'reversed' ? 'opacity-50 line-through' : ''}`}>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">{tx.date}</td>
+                filteredTransactions.map((tx) => {
+                  const isDupRow = duplicateIds.has(tx.id);
+                  return (
+                  <tr key={tx.id} className={`hover:bg-slate-50/80 transition ${isDupRow ? 'bg-amber-50/60' : ''} ${tx.status === 'reversed' ? 'opacity-50 line-through' : ''}`}>
+                    <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span>{tx.date}</span>
+                        {isDupRow && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-sans font-bold">
+                            Dup
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
                         tx.register === 'ticket_counter'
@@ -346,7 +394,8 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
