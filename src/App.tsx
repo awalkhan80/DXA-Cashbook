@@ -1,16 +1,9 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import {
-  linkWithPopup,
-  onAuthStateChanged,
-  signInAnonymously,
-  signInWithPopup,
-  signOut,
-  User,
-} from 'firebase/auth';
-import { CloudUpload, Loader2, CheckCircle2, AlertCircle, Laptop } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { AlertCircle, CheckCircle2, CloudUpload, Loader2, RefreshCw } from 'lucide-react';
+import { auth, onAuthStateChanged } from './firebase';
 import { Transaction } from './types/accounting';
-import { generateJournalEntries, exportToExcel, findDuplicateMatches } from './utils/accountingEngine';
-import { Navbar } from './components/Navbar';
+import { generateJournalEntries, exportToExcel } from './utils/accountingEngine';
+import { Navbar, CloudSaveStatus } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
 import { CashbookView } from './components/CashbookView';
 import { BankCollectionsView } from './components/BankCollectionsView';
@@ -20,701 +13,558 @@ import { CombinedExpenseReportView } from './components/CombinedExpenseReportVie
 import { ComprehensiveReportView } from './components/ComprehensiveReportView';
 import { ReconciliationView, ReconciliationApprovalPayload } from './components/ReconciliationView';
 import { AuditTestReportView } from './components/AuditTestReportView';
+import { TutorialView } from './components/TutorialView';
 import { AddTransactionModal } from './components/AddTransactionModal';
 import { ExcelImportExportModal } from './components/ExcelImportExportModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { DEC_09_TICKET_COUNTER_ENTRIES, INITIAL_TRANSACTIONS } from './data/initialTransactions';
-import { auth, googleProvider } from './firebase';
+import { DeviceAuthScreen } from './components/DeviceAuthScreen';
+import { LocalImportModal } from './components/LocalImportModal';
+import { ConflictModal, ConflictState } from './components/ConflictModal';
+import { INITIAL_TRANSACTIONS } from './data/initialTransactions';
 import {
-  batchApplyReconciliationToFirestore,
-  batchDeleteTransactionsInFirestore,
-  batchSaveTransactionsToFirestore,
+  CloudUserInfo,
+  ConflictError,
+  LegacyImportResult,
+  applyReconciliationInFirestore,
+  batchCreateTransactionsInFirestore,
+  clearRegisterInFirestore,
+  createClientRequestId,
   createTransactionInFirestore,
   deleteTransactionInFirestore,
   ensureUserAccountDoc,
+  fetchAllUserTransactions,
+  formatReadableFirestoreError,
+  importLegacyTransactionsToFirestore,
+  isConnectivityOrTransientError,
   reverseTransactionInFirestore,
-  sanitizeId,
-  subscribeUserTransactions,
+  sanitizeFirestoreId,
+  signOutFromGoogle,
+  subscribeToUserTransactions,
   updateTransactionInFirestore,
 } from './services/firestoreLedger';
+import {
+  PendingSyncOperation,
+  applyPendingQueueToTransactions,
+  clearVerifiedDeviceCache,
+  countPendingAffectedRecords,
+  createQueueId,
+  enqueuePendingOperation,
+  loadLedgerReadCache,
+  readOfflineQueue,
+  removePendingOperation,
+  saveLedgerReadCache,
+  saveVerifiedDeviceCache,
+  updatePendingOperationError,
+} from './services/offlineQueue';
+import {
+  LegacyLocalPreview,
+  detectLegacyLocalCashbook,
+  isLegacyImportMarkedDoneLocally,
+  markLegacyImportDismissedLocally,
+} from './utils/legacyLocalDetector';
 
-const STORAGE_KEY = 'cashledger_transactions_v10';
-const PENDING_UPSERTS_KEY = 'cashledger_pending_upserts_v1';
-const PENDING_DELETES_KEY = 'cashledger_pending_deletes_v1';
-const DEVICE_SYNC_DISMISSED_KEY = 'cashledger_device_sync_notice_dismissed_v1';
-const INITIAL_ID_SET = new Set(INITIAL_TRANSACTIONS.map((t) => t.id));
-const TC_UPDATE_FLAG = 'cashledger_tc_updated_v13';
-const TC_DEC09_UPDATE_FLAG = 'cashledger_tc_dec09_v1';
-const TC_DEC09_CLOUD_FLAG = 'cashledger_tc_dec09_cloud_v1';
-const TC_CLOUD_UPDATE_FLAG = 'cashledger_tc_cloud_updated_v13';
-const SM_UPDATE_FLAG = 'cashledger_sm_updated_v12';
-const LEGACY_KEYS = [
-  'cashledger_transactions_v1',
-  'cashledger_transactions_v2',
-  'cashledger_transactions_v3',
-  'cashledger_transactions_v4',
-  'cashledger_transactions_v5',
-  'cashledger_transactions_v6',
-  'cashledger_transactions_v7',
-  'cashledger_transactions_v8',
-  'cashledger_transactions_v9',
-  'cashledger_november_removed_v1',
-  'cashledger_transactions_supermarket_v1',
-  'cashledger_transactions_master_v1',
-];
-
-function loadPendingIdSet(storageKey: string): Set<string> {
-  try {
-    const raw = localStorage.getItem(storageKey);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return new Set(parsed.filter((v): v is string => typeof v === 'string' && v.length > 0));
-      }
-    }
-  } catch {
-    // Ignore storage read errors
-  }
-  return new Set();
-}
-
-function persistPendingIdSet(storageKey: string, ids: Set<string>): void {
-  try {
-    if (ids.size === 0) {
-      localStorage.removeItem(storageKey);
-    } else {
-      localStorage.setItem(storageKey, JSON.stringify(Array.from(ids)));
-    }
-  } catch {
-    // Ignore storage write errors
-  }
-}
-
-function isFatalCloudError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('permission-denied') ||
-    lower.includes('missing or insufficient permissions') ||
-    lower.includes('quota exceeded') ||
-    lower.includes('free daily')
-  );
-}
-
-function mergeTransactionsWithPending(
-  cloudItems: Transaction[],
-  localItems: Transaction[],
-  pendingUpsertIds: Set<string>,
-  pendingDeleteIds: Set<string>
-): Transaction[] {
-  const localById = new Map<string, Transaction>();
-  for (const t of localItems) {
-    if (t && t.id) localById.set(t.id, t);
-  }
-
-  const mergedMap = new Map<string, Transaction>();
-  for (const t of cloudItems) {
-    if (!t || !t.id) continue;
-    if (pendingDeleteIds.has(t.id)) continue;
-    if (pendingUpsertIds.has(t.id) && localById.has(t.id)) {
-      mergedMap.set(t.id, localById.get(t.id)!);
-    } else {
-      mergedMap.set(t.id, t);
-    }
-  }
-
-  for (const id of pendingUpsertIds) {
-    if (pendingDeleteIds.has(id)) continue;
-    const localTx = localById.get(id);
-    if (localTx && !mergedMap.has(id)) {
-      mergedMap.set(id, localTx);
-    }
-  }
-
-  return Array.from(mergedMap.values()).sort((a, b) => {
-    const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
-    if (dateCmp !== 0) return dateCmp;
-    const tsCmp = String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
-    if (tsCmp !== 0) return tsCmp;
-    return String(a.id).localeCompare(String(b.id));
-  });
-}
-
-function loadInitialLocalTransactions(): Transaction[] {
-  try {
-    LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      const parsed: Transaction[] = JSON.parse(saved);
-      if (Array.isArray(parsed)) {
-        let result = parsed;
-        if (!localStorage.getItem(TC_UPDATE_FLAG)) {
-          localStorage.setItem(TC_UPDATE_FLAG, '1');
-          const updatedTC = INITIAL_TRANSACTIONS.filter((t) => t.register === 'ticket_counter');
-          result = [...updatedTC, ...result.filter((t) => t && t.register !== 'ticket_counter')];
-        }
-        if (!localStorage.getItem(SM_UPDATE_FLAG)) {
-          localStorage.setItem(SM_UPDATE_FLAG, '1');
-          const updatedSM = INITIAL_TRANSACTIONS.filter((t) => t.register === 'supermarket');
-          result = [...result.filter((t) => t && t.register !== 'supermarket'), ...updatedSM];
-        }
-        if (!localStorage.getItem(TC_DEC09_UPDATE_FLAG)) {
-          localStorage.setItem(TC_DEC09_UPDATE_FLAG, '1');
-          const existingIds = new Set(result.map((t) => t?.id));
-          const toAdd = DEC_09_TICKET_COUNTER_ENTRIES.filter((entry) => {
-            if (existingIds.has(entry.id)) return false;
-            const dup = findDuplicateMatches(entry, result);
-            return dup.exact.length === 0 && dup.possible.length === 0;
-          });
-          if (toAdd.length > 0) {
-            result = [...result, ...toAdd];
-          }
-        }
-        return result;
-      }
-      return parsed;
-    }
-    localStorage.setItem(TC_UPDATE_FLAG, '1');
-    localStorage.setItem(TC_DEC09_UPDATE_FLAG, '1');
-    localStorage.setItem(SM_UPDATE_FLAG, '1');
-  } catch (e) {
-    console.error('Error loading saved transactions:', e);
-  }
-  return INITIAL_TRANSACTIONS;
-}
+const SAVED_FLASH_DURATION_MS = 3500;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
-  const [localTransactions, setLocalTransactions] = useState<Transaction[]>(loadInitialLocalTransactions);
-  const [cloudTransactions, setCloudTransactions] = useState<Transaction[]>([]);
 
-  const [user, setUser] = useState<User | null>(null);
+  // Firebase Auth Readiness Gate
   const [authReady, setAuthReady] = useState(false);
-  const [accountReady, setAccountReady] = useState(false);
-  const [seededDefaultLedger, setSeededDefaultLedger] = useState<boolean>(true);
-  const [cloudSyncedOnce, setCloudSyncedOnce] = useState(false);
-  const [isCloudBusy, setIsCloudBusy] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
-  const [fatalError, setFatalError] = useState<Error | null>(null);
-  const [pendingSyncVersion, setPendingSyncVersion] = useState(0);
+  const [currentUser, setCurrentUser] = useState<CloudUserInfo | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
 
+  // Firestore Cloud Ledger state + Persistent Offline Pending Queue
+  const [serverTransactions, setServerTransactions] = useState<Transaction[]>(() =>
+    loadLedgerReadCache()
+  );
+  const [firestoreHasPendingWrites, setFirestoreHasPendingWrites] = useState(false);
+  const [pendingQueue, setPendingQueue] = useState<PendingSyncOperation[]>(() =>
+    readOfflineQueue()
+  );
+  const [ledgerLoaded, setLedgerLoaded] = useState(false);
+  const [legacyImportedInSession, setLegacyImportedInSession] = useState(false);
+  const [isMutating, setIsMutating] = useState(false);
+  const [isFlushingQueue, setIsFlushingQueue] = useState(false);
+  const [savedFlashText, setSavedFlashText] = useState<string | null>(null);
+  const [queuedNoticeText, setQueuedNoticeText] = useState<string | null>(null);
+  const [saveErrorBanner, setSaveErrorBanner] = useState<string | null>(null);
+  const retryFailedMutationRef = useRef<(() => Promise<void>) | null>(null);
+  const savedFlashTimerRef = useRef<number | null>(null);
+  const queuedNoticeTimerRef = useRef<number | null>(null);
+
+  // Modals & UI controls
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
 
-  const [deviceSyncDismissed, setDeviceSyncDismissed] = useState<boolean>(() => {
-    try {
-      return Boolean(sessionStorage.getItem(DEVICE_SYNC_DISMISSED_KEY));
-    } catch {
-      return false;
+  // Conflict state for concurrent edits or terminal locks
+  const [conflictState, setConflictState] = useState<ConflictState | null>(null);
+
+  // Existing localStorage cashbook migration preview
+  const [legacyPreview, setLegacyPreview] = useState<LegacyLocalPreview | null>(null);
+  const [legacyBannerDismissed, setLegacyBannerDismissed] = useState(
+    isLegacyImportMarkedDoneLocally
+  );
+
+  // Merged view: Confirmed DB rows + Local pending sync overlay
+  const transactions = useMemo(
+    () => applyPendingQueueToTransactions(serverTransactions, pendingQueue),
+    [serverTransactions, pendingQueue]
+  );
+
+  const pendingSyncCount = useMemo(() => {
+    const queueCount = countPendingAffectedRecords(pendingQueue);
+    const cachePending = serverTransactions.filter((t) => t.syncStatus === 'pending').length;
+    return queueCount > 0 ? queueCount : cachePending;
+  }, [pendingQueue, serverTransactions]);
+
+  const transactionsRef = useRef<Transaction[]>(transactions);
+  transactionsRef.current = transactions;
+
+  const isMutatingRef = useRef(false);
+  const isFlushingRef = useRef(false);
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+
+  const showSavedSuccessfullyToast = useCallback((customText = 'Saved Successfully') => {
+    setSavedFlashText(customText);
+    setQueuedNoticeText(null);
+    if (savedFlashTimerRef.current) {
+      window.clearTimeout(savedFlashTimerRef.current);
     }
-  });
-
-  const localTransactionsRef = useRef<Transaction[]>(localTransactions);
-  localTransactionsRef.current = localTransactions;
-
-  const cloudTransactionsRef = useRef<Transaction[]>(cloudTransactions);
-  cloudTransactionsRef.current = cloudTransactions;
-
-  const seededDefaultLedgerRef = useRef<boolean>(seededDefaultLedger);
-  seededDefaultLedgerRef.current = seededDefaultLedger;
-
-  const pendingUpsertsRef = useRef<Set<string>>(loadPendingIdSet(PENDING_UPSERTS_KEY));
-  const pendingDeletesRef = useRef<Set<string>>(loadPendingIdSet(PENDING_DELETES_KEY));
-  const pendingSwitchExtrasRef = useRef<Transaction[]>([]);
-  const isFlushingPendingRef = useRef(false);
-
-  const commitLocalTransactions = useCallback((next: Transaction[]) => {
-    localTransactionsRef.current = next;
-    setLocalTransactions(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch (e) {
-      console.error('Error saving transactions locally:', e);
-    }
+    savedFlashTimerRef.current = window.setTimeout(() => {
+      setSavedFlashText(null);
+    }, SAVED_FLASH_DURATION_MS);
   }, []);
 
-  const markPendingUpserts = useCallback((ids: string[]) => {
-    if (ids.length === 0) return;
-    for (const id of ids) {
-      pendingUpsertsRef.current.add(id);
-      pendingDeletesRef.current.delete(id);
+  const showQueuedNoticeToast = useCallback((text: string) => {
+    setQueuedNoticeText(text);
+    if (queuedNoticeTimerRef.current) {
+      window.clearTimeout(queuedNoticeTimerRef.current);
     }
-    persistPendingIdSet(PENDING_UPSERTS_KEY, pendingUpsertsRef.current);
-    persistPendingIdSet(PENDING_DELETES_KEY, pendingDeletesRef.current);
-    setPendingSyncVersion((v) => v + 1);
-  }, []);
-
-  const clearPendingUpserts = useCallback((ids: string[]) => {
-    if (ids.length === 0) return;
-    let changed = false;
-    for (const id of ids) {
-      if (pendingUpsertsRef.current.delete(id)) changed = true;
-    }
-    if (changed) {
-      persistPendingIdSet(PENDING_UPSERTS_KEY, pendingUpsertsRef.current);
-      setPendingSyncVersion((v) => v + 1);
-    }
-  }, []);
-
-  const markPendingDeletes = useCallback((ids: string[]) => {
-    if (ids.length === 0) return;
-    for (const id of ids) {
-      pendingDeletesRef.current.add(id);
-      pendingUpsertsRef.current.delete(id);
-    }
-    persistPendingIdSet(PENDING_UPSERTS_KEY, pendingUpsertsRef.current);
-    persistPendingIdSet(PENDING_DELETES_KEY, pendingDeletesRef.current);
-    setPendingSyncVersion((v) => v + 1);
-  }, []);
-
-  const clearPendingDeletes = useCallback((ids: string[]) => {
-    if (ids.length === 0) return;
-    let changed = false;
-    for (const id of ids) {
-      if (pendingDeletesRef.current.delete(id)) changed = true;
-    }
-    if (changed) {
-      persistPendingIdSet(PENDING_DELETES_KEY, pendingDeletesRef.current);
-      setPendingSyncVersion((v) => v + 1);
-    }
+    queuedNoticeTimerRef.current = window.setTimeout(() => {
+      setQueuedNoticeText(null);
+    }, 5000);
   }, []);
 
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
+    return () => {
+      if (savedFlashTimerRef.current) window.clearTimeout(savedFlashTimerRef.current);
+      if (queuedNoticeTimerRef.current) window.clearTimeout(queuedNoticeTimerRef.current);
+    };
+  }, []);
+
+  const enqueueOp = useCallback((op: PendingSyncOperation) => {
+    const nextQueue = enqueuePendingOperation(op);
+    setPendingQueue(nextQueue);
+    return nextQueue;
+  }, []);
+
+  // Auth readiness gate
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      (fbUser) => {
+        if (fbUser) {
+          const userInfo: CloudUserInfo = {
+            uid: fbUser.uid,
+            email: fbUser.email,
+            displayName: fbUser.displayName,
+            photoURL: fbUser.photoURL,
+            emailVerified: fbUser.emailVerified,
+          };
+          saveVerifiedDeviceCache(userInfo);
+          setCurrentUser(userInfo);
+          setAuthError(null);
+        } else {
+          setCurrentUser(null);
+          setServerTransactions([]);
+          setLedgerLoaded(false);
+          setSavedFlashText(null);
+        }
+        setAuthReady(true);
+      },
+      (err) => {
+        setAuthError(err instanceof Error ? err.message : 'Firebase authentication error.');
+        setAuthReady(true);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  // Live Firestore subscription gated on authReady && currentUser?.uid
+  const uid = currentUser?.uid || null;
+  useEffect(() => {
+    if (!authReady || !uid) return;
+
+    let cancelled = false;
+    let unsubscribeSnapshot: (() => void) | null = null;
+
+    void (async () => {
+      try {
+        await ensureUserAccountDoc(uid);
+        if (cancelled) return;
+
+        unsubscribeSnapshot = subscribeToUserTransactions(
+          uid,
+          (rows, meta) => {
+            if (cancelled) return;
+            setServerTransactions(rows);
+            saveLedgerReadCache(rows);
+            setFirestoreHasPendingWrites(meta.hasPendingWrites);
+            setLedgerLoaded(true);
+            setSaveErrorBanner(null);
+          },
+          (err) => {
+            if (cancelled) return;
+            if (!isConnectivityOrTransientError(err)) {
+              setSaveErrorBanner(formatReadableFirestoreError(err));
+            }
+          }
+        );
+      } catch (err) {
+        if (cancelled) return;
+        if (isConnectivityOrTransientError(err)) {
+          // Offline mode: restore read cache gracefully so user can keep working & queuing
+          setServerTransactions(loadLedgerReadCache());
+          setLedgerLoaded(true);
+        } else {
+          setSaveErrorBanner(formatReadableFirestoreError(err));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+      }
+    };
+  }, [authReady, uid]);
+
+  const reloadLedgerOnce = useCallback(async (): Promise<boolean> => {
+    if (!uid) return false;
+    try {
+      const rows = await fetchAllUserTransactions(uid);
+      setServerTransactions(rows);
+      saveLedgerReadCache(rows);
+      setLedgerLoaded(true);
+      setSaveErrorBanner(null);
+      return true;
+    } catch (err) {
+      if (!isConnectivityOrTransientError(err)) {
+        setSaveErrorBanner(formatReadableFirestoreError(err));
+      }
+      return false;
+    }
+  }, [uid]);
+
+  // Automatically flush queued offline operations FIFO without creating duplicates
+  const flushPendingQueue = useCallback(
+    async (opts: { silent?: boolean } = {}): Promise<boolean> => {
+      if (isFlushingRef.current || !uid) return false;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+
+      const currentQueue = readOfflineQueue();
+      if (currentQueue.length === 0) return true;
+
+      isFlushingRef.current = true;
+      setIsFlushingQueue(true);
+
+      let syncedCount = 0;
+      try {
+        for (const op of currentQueue) {
+          try {
+            if (op.kind === 'create') {
+              await createTransactionInFirestore(uid, op.payload, op.clientRequestId);
+            } else if (op.kind === 'batch_create') {
+              await batchCreateTransactionsInFirestore(uid, op.transactions);
+            } else if (op.kind === 'update') {
+              await updateTransactionInFirestore(uid, op.targetId, op.patch);
+            } else if (op.kind === 'reverse') {
+              await reverseTransactionInFirestore(uid, op.targetId);
+            } else if (op.kind === 'delete') {
+              await deleteTransactionInFirestore(uid, op.targetId);
+            } else if (op.kind === 'clear') {
+              await clearRegisterInFirestore(uid, op.register);
+            } else if (op.kind === 'reconcile') {
+              await applyReconciliationInFirestore(uid, op.payload);
+            }
+
+            const remaining = removePendingOperation(op.queueId);
+            setPendingQueue(remaining);
+            syncedCount += 1;
+          } catch (opErr) {
+            if (opErr instanceof ConflictError) {
+              if (op.kind === 'delete') {
+                const remaining = removePendingOperation(op.queueId);
+                setPendingQueue(remaining);
+                continue;
+              }
+              const remaining = removePendingOperation(op.queueId);
+              setPendingQueue(remaining);
+              await reloadLedgerOnce();
+              setConflictState({
+                entryId: op.kind === 'update' || op.kind === 'reverse' ? op.targetId : '',
+                code: opErr.code,
+                attemptedPatch:
+                  op.kind === 'update' ? op.patch : { status: 'reversed' },
+                serverTransaction: opErr.serverTransaction,
+              });
+              return false;
+            }
+            if (isConnectivityOrTransientError(opErr)) {
+              const updated = updatePendingOperationError(
+                op.queueId,
+                opErr instanceof Error ? opErr.message : 'Connection interrupted.'
+              );
+              setPendingQueue(updated);
+              if (!opts.silent) {
+                setSaveErrorBanner(
+                  'Firebase Firestore temporarily unreachable. Pending entries stay safely queued and will auto-sync shortly.'
+                );
+              }
+              return false;
+            }
+            const msg = formatReadableFirestoreError(opErr);
+            const updated = updatePendingOperationError(op.queueId, msg);
+            setPendingQueue(updated);
+            setSaveErrorBanner(msg);
+            return false;
+          }
+        }
+
+        if (syncedCount > 0) {
+          setSaveErrorBanner(null);
+          showSavedSuccessfullyToast(
+            syncedCount === 1
+              ? 'Saved Successfully'
+              : `Saved Successfully (${syncedCount} synced)`
+          );
+        }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        isFlushingRef.current = false;
+        setIsFlushingQueue(false);
+      }
+    },
+    [uid, reloadLedgerOnce, showSavedSuccessfullyToast]
+  );
+
+  // Network online/offline listeners + automatic reconnect sync
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setSaveErrorBanner(null);
+      if (uid) {
+        void flushPendingQueue({ silent: false });
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [uid, flushPendingQueue]);
 
+  // Flush pending queue automatically when signed in & online
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(localTransactions));
-    } catch (e) {
-      console.error('Error saving transactions locally:', e);
+    if (!uid || !isOnline) return;
+    if (readOfflineQueue().length > 0) {
+      void flushPendingQueue({ silent: true });
     }
-  }, [localTransactions]);
+  }, [uid, isOnline, flushPendingQueue]);
 
-  const autoAuthAttemptedRef = useRef(false);
-
-  // Firebase Auth listener with silent automatic anonymous connection
+  // Flush queue on window focus/visibility return if items are queued
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthReady(true);
-      if (!firebaseUser) {
-        setAccountReady(false);
-        setCloudTransactions([]);
-        setCloudSyncedOnce(false);
-        setSeededDefaultLedger(true);
-
-        if (!autoAuthAttemptedRef.current) {
-          autoAuthAttemptedRef.current = true;
-          void signInAnonymously(auth).catch((err) => {
-            const code = (err as { code?: string })?.code || '';
-            if (
-              code !== 'auth/operation-not-allowed' &&
-              code !== 'auth/admin-restricted-operation'
-            ) {
-              console.warn('Auto cloud auth skipped:', code || err);
-            }
-          });
-        }
-      }
-    });
-    return unsubscribe;
-  }, []);
-
-  // Ensure /users/{uid} account sentinel document exists, then attach live onSnapshot
-  const uid = user?.uid;
-  useEffect(() => {
-    if (!authReady || !uid) return;
-    let active = true;
-    let unsubscribeSnapshot: (() => void) | undefined;
-
-    (async () => {
-      try {
-        setIsCloudBusy(true);
-        const { seededDefaultLedger: alreadySeeded } = await ensureUserAccountDoc(uid);
-        if (!active) return;
-        seededDefaultLedgerRef.current = alreadySeeded;
-        setSeededDefaultLedger(alreadySeeded);
-        setAccountReady(true);
-
-        unsubscribeSnapshot = subscribeUserTransactions(
-          uid,
-          (items) => {
-            if (!active) return;
-            setCloudTransactions(items);
-            cloudTransactionsRef.current = items;
-            setCloudSyncedOnce(true);
-            setIsCloudBusy(false);
-
-            let currentLocal = localTransactionsRef.current;
-
-            // Merge any custom local entries carried over when switching from anonymous session to Google account
-            if (pendingSwitchExtrasRef.current.length > 0) {
-              const cloudIds = new Set(items.map((t) => t.id));
-              const extrasToKeep = pendingSwitchExtrasRef.current.filter((t) => t && t.id && !cloudIds.has(t.id));
-              pendingSwitchExtrasRef.current = [];
-              if (extrasToKeep.length > 0) {
-                currentLocal = [...currentLocal, ...extrasToKeep];
-                markPendingUpserts(extrasToKeep.map((t) => t.id));
-              }
-            }
-
-            // If the account was not marked seeded yet and Firestore only has partial/no rows
-            // (e.g., an entry was saved before initial seed), preserve existing local rows and mark them to sync
-            if (!seededDefaultLedgerRef.current && items.length > 0 && currentLocal.length > items.length) {
-              const cloudIdSet = new Set(items.map((t) => t.id));
-              const missingLocalIds = currentLocal
-                .filter((t) => t && t.id && !cloudIdSet.has(t.id) && !pendingDeletesRef.current.has(t.id))
-                .map((t) => t.id);
-              if (missingLocalIds.length > 0) {
-                markPendingUpserts(missingLocalIds);
-              }
-              const merged = mergeTransactionsWithPending(
-                items,
-                currentLocal,
-                pendingUpsertsRef.current,
-                pendingDeletesRef.current
-              );
-              commitLocalTransactions(merged);
-              return;
-            }
-
-            if (items.length > 0 || seededDefaultLedgerRef.current) {
-              const merged = mergeTransactionsWithPending(
-                items,
-                currentLocal,
-                pendingUpsertsRef.current,
-                pendingDeletesRef.current
-              );
-              commitLocalTransactions(merged);
-            }
-          },
-          (err) => {
-            if (!active) return;
-            setIsCloudBusy(false);
-            setFatalError(err);
-          }
-        );
-      } catch (err) {
-        if (!active) return;
-        setIsCloudBusy(false);
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
-      }
-    })();
-
-    return () => {
-      active = false;
-      if (unsubscribeSnapshot) {
-        unsubscribeSnapshot();
+    if (!uid) return;
+    const handleFocus = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        navigator.onLine &&
+        readOfflineQueue().length > 0
+      ) {
+        void flushPendingQueue({ silent: true });
       }
     };
-  }, [authReady, uid, commitLocalTransactions, markPendingUpserts]);
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleFocus);
+    };
+  }, [uid, flushPendingQueue]);
 
-  // Automatically flush any pending local upserts/deletes once Cloud Firestore is ready
+  // Non-destructive detection of existing localStorage / IndexedDB entries
   useEffect(() => {
-    if (!uid || !accountReady || !cloudSyncedOnce || !isOnline) return;
-    if (isFlushingPendingRef.current) return;
-
-    const pendingUps = Array.from(pendingUpsertsRef.current);
-    const pendingDels = Array.from(pendingDeletesRef.current);
-    if (pendingUps.length === 0 && pendingDels.length === 0) return;
-
+    if (!uid || !ledgerLoaded || legacyImportedInSession || legacyBannerDismissed) {
+      return;
+    }
     let cancelled = false;
-    isFlushingPendingRef.current = true;
-
-    (async () => {
-      setIsCloudBusy(true);
-      try {
-        const currentLocal = localTransactionsRef.current;
-        const needsInitialSeed = !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-
-        if (needsInitialSeed && currentLocal.length > 0) {
-          const allLocalClean = currentLocal.filter((t) => t && !pendingDeletesRef.current.has(t.id));
-          await batchSaveTransactionsToFirestore(uid, allLocalClean, true);
-          if (cancelled) return;
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
-          clearPendingUpserts(allLocalClean.map((t) => t.id));
-        } else if (pendingUps.length > 0) {
-          const localMap = new Map(currentLocal.map((t) => [t.id, t]));
-          const txsToUpload = pendingUps
-            .map((id) => localMap.get(id))
-            .filter((t): t is Transaction => Boolean(t));
-
-          const shouldMarkSeeded = !seededDefaultLedgerRef.current;
-          if (txsToUpload.length > 0) {
-            await batchSaveTransactionsToFirestore(uid, txsToUpload, shouldMarkSeeded);
-            if (cancelled) return;
-            if (shouldMarkSeeded) {
-              seededDefaultLedgerRef.current = true;
-              setSeededDefaultLedger(true);
-            }
-            clearPendingUpserts(txsToUpload.map((t) => t.id));
-          } else {
-            clearPendingUpserts(pendingUps);
-          }
-        }
-
-        if (pendingDels.length > 0) {
-          await batchDeleteTransactionsInFirestore(uid, pendingDels);
-          if (cancelled) return;
-          clearPendingDeletes(pendingDels);
-        }
-
-        setAuthNotice(null);
-      } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Changes saved locally and will automatically sync to Cloud Database when connection stabilizes.');
-        }
-      } finally {
-        isFlushingPendingRef.current = false;
-        if (!cancelled) setIsCloudBusy(false);
+    void (async () => {
+      const preview = await detectLegacyLocalCashbook();
+      if (!cancelled && preview) {
+        setLegacyPreview(preview);
       }
     })();
-
     return () => {
       cancelled = true;
     };
-  }, [uid, accountReady, cloudSyncedOnce, isOnline, pendingSyncVersion, clearPendingUpserts, clearPendingDeletes]);
+  }, [uid, ledgerLoaded, legacyImportedInSession, legacyBannerDismissed]);
 
-  // One-time backfill of Dec 09 Ticket Counter entries for already-seeded Cloud accounts
-  const dec09CloudSyncStartedRef = useRef(false);
-  useEffect(() => {
-    if (!uid || !accountReady || !cloudSyncedOnce || !seededDefaultLedger || !isOnline) return;
-    if (dec09CloudSyncStartedRef.current) return;
-    if (cloudTransactions.length === 0) return;
-
-    let alreadyRan = false;
-    try {
-      alreadyRan = Boolean(localStorage.getItem(TC_DEC09_CLOUD_FLAG));
-    } catch {
-      alreadyRan = false;
-    }
-    if (alreadyRan) return;
-
-    const cloudIds = new Set(cloudTransactions.map((t) => t.id));
-    const missingEntries = DEC_09_TICKET_COUNTER_ENTRIES.filter((entry) => {
-      if (cloudIds.has(entry.id)) return false;
-      const dup = findDuplicateMatches(entry, cloudTransactions);
-      return dup.exact.length === 0 && dup.possible.length === 0;
-    });
-
-    try {
-      localStorage.setItem(TC_DEC09_CLOUD_FLAG, '1');
-    } catch {
-      // Ignore storage errors
-    }
-
-    if (missingEntries.length === 0) return;
-    dec09CloudSyncStartedRef.current = true;
-
-    (async () => {
-      setIsCloudBusy(true);
-      try {
-        await batchSaveTransactionsToFirestore(uid, missingEntries, false);
-        setSyncMessage(`Updated ${missingEntries.length} Ticket Counter entries (09-Dec-26) in Cloud Database.`);
-      } catch (err) {
-        dec09CloudSyncStartedRef.current = false;
-        try {
-          localStorage.removeItem(TC_DEC09_CLOUD_FLAG);
-        } catch {
-          // Ignore
-        }
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        }
-      } finally {
-        setIsCloudBusy(false);
+  // Core automatic write executor: queues offline seamlessly, confirms Firestore persistence before "Saved Successfully"
+  const executeAutoSave = useCallback(
+    async <T,>(
+      dedupeKey: string,
+      serverOperation: () => Promise<T>,
+      buildQueueOp: () => PendingSyncOperation | null,
+      retryFn?: () => Promise<void>
+    ): Promise<{ confirmedByDb: boolean; result?: T }> => {
+      if (inFlightKeysRef.current.has(dedupeKey)) {
+        return { confirmedByDb: false };
       }
-    })();
-  }, [uid, accountReady, cloudSyncedOnce, seededDefaultLedger, isOnline, cloudTransactions]);
+      inFlightKeysRef.current.add(dedupeKey);
+      isMutatingRef.current = true;
+      setIsMutating(true);
+      setSaveErrorBanner(null);
 
-  const handleSignIn = useCallback(async () => {
-    setAuthNotice(null);
-    try {
-      if (auth.currentUser && auth.currentUser.isAnonymous) {
-        try {
-          await linkWithPopup(auth.currentUser, googleProvider);
-          setSyncMessage('Linked your Google Account for live cross-PC Cloud sync.');
-          return;
-        } catch (linkErr) {
-          const linkCode = (linkErr as { code?: string })?.code || '';
-          if (linkCode !== 'auth/credential-already-in-use') {
-            throw linkErr;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const op = buildQueueOp();
+          if (op) {
+            enqueueOp(op);
+            showQueuedNoticeToast(
+              'Offline: Saved to Pending Sync queue. Will sync automatically when internet returns.'
+            );
+            return { confirmedByDb: false };
           }
-          // Preserve custom entries added on this PC while anonymous before switching to the existing Google account
-          pendingSwitchExtrasRef.current = localTransactionsRef.current.filter(
-            (t) => t && t.id && !INITIAL_ID_SET.has(t.id)
-          );
+          throw new Error('Cannot complete this action while offline.');
         }
-      }
-      await signInWithPopup(auth, googleProvider);
-      setSyncMessage('Signed in to Google Account — live cross-PC sync is now active.');
-    } catch (err) {
-      pendingSwitchExtrasRef.current = [];
-      const code = (err as { code?: string })?.code || '';
-      const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
-        return;
-      }
-      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-        setAuthNotice(
-          `Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains to enable Google Sign-In here (or enable Anonymous sign-in for automatic zero-login sync).`
-        );
-        return;
-      }
-      setAuthNotice(msg);
-    }
-  }, []);
 
-  const handleSignOut = useCallback(async () => {
-    setAuthNotice(null);
-    setSyncMessage(null);
-    await signOut(auth);
-  }, []);
-
-  const [tcCloudUpdated, setTcCloudUpdated] = useState<boolean>(() => {
-    try {
-      return Boolean(localStorage.getItem(TC_CLOUD_UPDATE_FLAG));
-    } catch {
-      return false;
-    }
-  });
-
-  const handleSyncLocalLedgerToCloud = useCallback(async () => {
-    if (!uid || !accountReady) return;
-    const sourceToUpload = localTransactionsRef.current.length > 0 ? localTransactionsRef.current : INITIAL_TRANSACTIONS;
-    setIsCloudBusy(true);
-    try {
-      await batchSaveTransactionsToFirestore(uid, sourceToUpload, !seededDefaultLedgerRef.current);
-      seededDefaultLedgerRef.current = true;
-      setSeededDefaultLedger(true);
-      clearPendingUpserts(sourceToUpload.map((t) => t.id));
-      try {
-        localStorage.setItem(TC_CLOUD_UPDATE_FLAG, '1');
-      } catch {
-        // Ignore storage errors
-      }
-      setTcCloudUpdated(true);
-      setSyncMessage(`Saved ${sourceToUpload.length} entries to Cloud Database.`);
-    } catch (err) {
-      if (isFatalCloudError(err)) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
-      } else {
-        setAuthNotice(err instanceof Error ? err.message : 'Failed to sync entries to Cloud Database.');
-      }
-    } finally {
-      setIsCloudBusy(false);
-    }
-  }, [uid, accountReady, clearPendingUpserts]);
-
-  const handleReplaceTicketCounterInCloud = useCallback(async () => {
-    if (!uid || !accountReady) return;
-    const oldCloudTcIds = cloudTransactions
-      .filter((t) => t.register === 'ticket_counter')
-      .map((t) => t.id);
-    const updatedTcEntries = INITIAL_TRANSACTIONS.filter((t) => t.register === 'ticket_counter');
-    setIsCloudBusy(true);
-    try {
-      if (oldCloudTcIds.length > 0) {
-        await batchDeleteTransactionsInFirestore(uid, oldCloudTcIds);
-      }
-      await batchSaveTransactionsToFirestore(uid, updatedTcEntries, false);
-      try {
-        localStorage.setItem(TC_CLOUD_UPDATE_FLAG, '1');
-      } catch {
-        // Ignore storage errors
-      }
-      setTcCloudUpdated(true);
-      setSyncMessage(
-        `Replaced all old Ticket Counter entries with ${updatedTcEntries.length} updated Dec 1–8 entries (+799.89 AED balance).`
-      );
-    } catch (err) {
-      if (isFatalCloudError(err)) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
-      } else {
-        setAuthNotice(err instanceof Error ? err.message : 'Unable to update Ticket Counter entries in Cloud Database.');
-      }
-    } finally {
-      setIsCloudBusy(false);
-    }
-  }, [uid, accountReady, cloudTransactions]);
-
-  // Active dataset: merge Cloud Firestore with any pending local mutations so entries never vanish
-  const transactions =
-    user && cloudSyncedOnce && (cloudTransactions.length > 0 || seededDefaultLedger)
-      ? mergeTransactionsWithPending(
-          cloudTransactions,
-          localTransactions,
-          pendingUpsertsRef.current,
-          pendingDeletesRef.current
-        )
-      : localTransactions;
-
-  const cloudHasOutdatedTicketCounter =
-    Boolean(user && accountReady && cloudSyncedOnce) &&
-    !tcCloudUpdated &&
-    cloudTransactions.some((t) => t.register === 'ticket_counter') &&
-    !cloudTransactions.some((t) => t.id === 'tc_pay_68');
-
-  const handleClearTransactions = async (targetRegister: 'ticket_counter' | 'supermarket' | 'all') => {
-    const base = targetRegister === 'all' ? transactions : localTransactionsRef.current;
-    const idsToDelete = transactions
-      .filter((t) => targetRegister === 'all' || t.register === targetRegister)
-      .map((t) => t.id);
-
-    const remaining =
-      targetRegister === 'all'
-        ? []
-        : base.filter((t) => t.register !== targetRegister);
-
-    commitLocalTransactions(remaining);
-    markPendingDeletes(idsToDelete);
-
-    if (uid && accountReady && cloudSyncedOnce) {
-      setIsCloudBusy(true);
-      try {
-        const needsInitialSeed = !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-        if (needsInitialSeed) {
-          await batchSaveTransactionsToFirestore(uid, remaining, true);
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
+        if (readOfflineQueue().length > 0) {
+          await flushPendingQueue({ silent: true });
         }
-        if (idsToDelete.length > 0) {
-          await batchDeleteTransactionsInFirestore(uid, idsToDelete);
-        }
-        clearPendingDeletes(idsToDelete);
+
+        const result = await serverOperation();
+        retryFailedMutationRef.current = null;
+        showSavedSuccessfullyToast('Saved Successfully');
+        return { confirmedByDb: true, result };
       } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Cleared locally; Cloud deletion queued until connection stabilizes.');
+        if (err instanceof ConflictError) {
+          await reloadLedgerOnce();
+          throw err;
         }
+        if (isConnectivityOrTransientError(err)) {
+          const op = buildQueueOp();
+          if (op) {
+            enqueueOp(op);
+            showQueuedNoticeToast(
+              'Connection interrupted: Entry preserved in Pending Sync queue for automatic retry.'
+            );
+            return { confirmedByDb: false };
+          }
+        }
+        const msg = formatReadableFirestoreError(err);
+        setSaveErrorBanner(msg);
+        if (retryFn) {
+          retryFailedMutationRef.current = retryFn;
+        }
+        throw new Error(msg);
       } finally {
-        setIsCloudBusy(false);
+        inFlightKeysRef.current.delete(dedupeKey);
+        isMutatingRef.current = false;
+        setIsMutating(false);
       }
+    },
+    [
+      enqueueOp,
+      flushPendingQueue,
+      reloadLedgerOnce,
+      showQueuedNoticeToast,
+      showSavedSuccessfullyToast,
+    ]
+  );
+
+  // Unified 6-state DB Status Indicator
+  const saveStatus: CloudSaveStatus = useMemo(() => {
+    if (isMutating || isFlushingQueue) return 'saving';
+    if (!isOnline) return 'offline';
+    if (saveErrorBanner) return 'error';
+    if (pendingSyncCount > 0 || firestoreHasPendingWrites) return 'pending_sync';
+    if (savedFlashText) return 'saved';
+    return 'connected';
+  }, [
+    isMutating,
+    isFlushingQueue,
+    isOnline,
+    saveErrorBanner,
+    pendingSyncCount,
+    firestoreHasPendingWrites,
+    savedFlashText,
+  ]);
+
+  const handleRetryOrSyncNow = async () => {
+    setSaveErrorBanner(null);
+    if (readOfflineQueue().length > 0) {
+      const ok = await flushPendingQueue({ silent: false });
+      if (ok) return;
+    }
+    const fn = retryFailedMutationRef.current;
+    if (fn) {
+      await fn();
+      return;
+    }
+    await reloadLedgerOnce();
+  };
+
+  const handleCheckConnectionNow = async () => {
+    if (!uid) return;
+    try {
+      await fetchAllUserTransactions(uid);
+      setIsOnline(true);
+      if (readOfflineQueue().length > 0) {
+        await flushPendingQueue({ silent: false });
+      } else {
+        showSavedSuccessfullyToast('Firebase Firestore Connected');
+      }
+    } catch (err) {
+      setSaveErrorBanner(
+        isConnectivityOrTransientError(err)
+          ? 'Cannot reach Firebase Firestore right now. New changes will queue locally until online.'
+          : formatReadableFirestoreError(err)
+      );
     }
   };
 
+  const handleSignOut = async () => {
+    try {
+      clearVerifiedDeviceCache();
+      await signOutFromGoogle();
+    } catch (err) {
+      setSaveErrorBanner(err instanceof Error ? err.message : 'Unable to sign out cleanly.');
+    }
+  };
+
+  // Add transaction (deterministic ID prevents duplicates even on rapid retries)
   const handleAddTransaction = async (
-    txData: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>
-  ) => {
-    const newTx: Transaction = {
+    txData: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
+    clientRequestId?: string
+  ): Promise<void> => {
+    if (!uid) throw new Error('Please sign in with Google first.');
+    const reqId = clientRequestId || createClientRequestId('tx');
+    const txId = sanitizeFirestoreId(reqId, 'tx');
+    const payload: Partial<Transaction> = {
       ...txData,
-      id: sanitizeId(`tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+      id: txId,
       timestamp: new Date().toISOString(),
       status: 'posted',
       journalEntries: generateJournalEntries(
@@ -725,177 +575,233 @@ export default function App() {
       ),
     };
 
-    const nextLocal = [...localTransactionsRef.current, newTx];
-    commitLocalTransactions(nextLocal);
-    markPendingUpserts([newTx.id]);
-
-    if (uid && accountReady && cloudSyncedOnce) {
-      setIsCloudBusy(true);
-      try {
-        const needsInitialSeed =
-          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-        if (needsInitialSeed) {
-          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
-          clearPendingUpserts(nextLocal.map((t) => t.id));
-        } else {
-          await createTransactionInFirestore(uid, newTx);
-          clearPendingUpserts([newTx.id]);
-        }
-      } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Entry saved locally and queued to sync with Cloud Database.');
-        }
-      } finally {
-        setIsCloudBusy(false);
-      }
-    }
-  };
-
-  const handleUpdateTransaction = async (id: string, updatedData: Partial<Transaction>) => {
-    const existingTx = transactions.find((t) => t.id === id) || localTransactionsRef.current.find((t) => t.id === id);
-    if (!existingTx) return;
-
-    const updatedTx: Transaction = {
-      ...existingTx,
-      ...updatedData,
-      journalEntries: generateJournalEntries(
-        updatedData.type || existingTx.type,
-        updatedData.sourceAccount || existingTx.sourceAccount,
-        updatedData.targetAccount || existingTx.targetAccount,
-        updatedData.amount !== undefined ? updatedData.amount : existingTx.amount
-      ),
-      history: [
-        ...(existingTx.history || []),
-        { timestamp: new Date().toISOString(), action: 'EDITED', changes: 'Transaction fields updated' },
-      ],
+    const run = async () => {
+      await executeAutoSave(
+        `add:${txId}`,
+        () => createTransactionInFirestore(uid, payload, txId),
+        () => ({
+          queueId: createQueueId('q_add'),
+          kind: 'create',
+          clientRequestId: txId,
+          tempId: txId,
+          payload,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        }),
+        run
+      );
     };
-
-    const nextLocal = localTransactionsRef.current.some((t) => t.id === id)
-      ? localTransactionsRef.current.map((t) => (t.id === id ? updatedTx : t))
-      : [...localTransactionsRef.current, updatedTx];
-
-    commitLocalTransactions(nextLocal);
-    markPendingUpserts([id]);
-
-    if (uid && accountReady && cloudSyncedOnce) {
-      setIsCloudBusy(true);
-      try {
-        const needsInitialSeed =
-          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-        if (needsInitialSeed) {
-          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
-          clearPendingUpserts(nextLocal.map((t) => t.id));
-        } else {
-          await updateTransactionInFirestore(uid, existingTx, updatedData);
-          clearPendingUpserts([id]);
-        }
-      } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Edit saved locally and queued to sync with Cloud Database.');
-        }
-      } finally {
-        setIsCloudBusy(false);
-      }
-    }
+    await run();
   };
 
-  const handleReverseTransaction = async (id: string) => {
-    const existingTx = transactions.find((t) => t.id === id) || localTransactionsRef.current.find((t) => t.id === id);
-    if (!existingTx) return;
+  // Update transaction with conflict protection & offline queue support
+  const handleUpdateTransaction = async (
+    id: string,
+    expectedVersion: number,
+    updatedData: Partial<Transaction>
+  ): Promise<void> => {
+    if (!uid) throw new Error('Please sign in with Google first.');
+    const reqId = createClientRequestId('upd');
+    const isQueuedPendingNew = pendingQueue.some(
+      (op) => op.kind === 'create' && op.tempId === id
+    );
 
-    const reversedTx: Transaction = {
-      ...existingTx,
-      status: 'reversed',
-      history: [
-        ...(existingTx.history || []),
-        {
-          timestamp: new Date().toISOString(),
-          action: 'REVERSED',
-          changes: 'Transaction reversed for audit correctness',
-        },
-      ],
+    const run = async () => {
+      try {
+        if (isQueuedPendingNew) {
+          enqueueOp({
+            queueId: createQueueId('q_upd'),
+            kind: 'update',
+            clientRequestId: reqId,
+            targetId: id,
+            expectedVersion,
+            patch: updatedData,
+            createdAt: new Date().toISOString(),
+            attempts: 0,
+          });
+          if (isOnline) {
+            await flushPendingQueue({ silent: false });
+          } else {
+            showQueuedNoticeToast('Offline edit queued — will sync automatically when connected.');
+          }
+          return;
+        }
+
+        await executeAutoSave(
+          `upd:${id}`,
+          () => updateTransactionInFirestore(uid, id, updatedData),
+          () => ({
+            queueId: createQueueId('q_upd'),
+            kind: 'update',
+            clientRequestId: reqId,
+            targetId: id,
+            expectedVersion,
+            patch: updatedData,
+            createdAt: new Date().toISOString(),
+            attempts: 0,
+          }),
+          run
+        );
+      } catch (err) {
+        if (err instanceof ConflictError) {
+          setConflictState({
+            entryId: id,
+            code: err.code,
+            attemptedPatch: updatedData,
+            serverTransaction: err.serverTransaction,
+          });
+        }
+        throw err;
+      }
     };
-
-    const nextLocal = localTransactionsRef.current.some((t) => t.id === id)
-      ? localTransactionsRef.current.map((t) => (t.id === id ? reversedTx : t))
-      : [...localTransactionsRef.current, reversedTx];
-
-    commitLocalTransactions(nextLocal);
-    markPendingUpserts([id]);
-
-    if (uid && accountReady && cloudSyncedOnce) {
-      setIsCloudBusy(true);
-      try {
-        const needsInitialSeed =
-          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-        if (needsInitialSeed) {
-          await batchSaveTransactionsToFirestore(
-            uid,
-            nextLocal.map((t) => (t.id === id ? { ...t, status: 'posted' as const } : t)),
-            true
-          );
-          await reverseTransactionInFirestore(uid, existingTx);
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
-          clearPendingUpserts(nextLocal.map((t) => t.id));
-        } else {
-          await reverseTransactionInFirestore(uid, existingTx);
-          clearPendingUpserts([id]);
-        }
-      } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Reversal saved locally and queued to sync with Cloud Database.');
-        }
-      } finally {
-        setIsCloudBusy(false);
-      }
-    }
+    await run();
   };
 
-  const handleDeleteTransaction = async (id: string) => {
-    const nextLocal = localTransactionsRef.current.filter((t) => t.id !== id);
-    commitLocalTransactions(nextLocal);
-    markPendingDeletes([id]);
+  // Reverse transaction (terminal audit state) with offline queue support
+  const handleReverseTransaction = async (id: string): Promise<void> => {
+    if (!uid) return;
+    const existing = transactionsRef.current.find((t) => t.id === id);
+    const reqId = createClientRequestId('rev');
+    const isQueuedPendingNew = pendingQueue.some(
+      (op) => op.kind === 'create' && op.tempId === id
+    );
 
-    if (uid && accountReady && cloudSyncedOnce) {
-      setIsCloudBusy(true);
+    const run = async () => {
       try {
-        const needsInitialSeed =
-          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-        if (needsInitialSeed) {
-          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
-        } else {
-          await deleteTransactionInFirestore(uid, id);
+        if (isQueuedPendingNew) {
+          enqueueOp({
+            queueId: createQueueId('q_rev'),
+            kind: 'reverse',
+            clientRequestId: reqId,
+            targetId: id,
+            createdAt: new Date().toISOString(),
+            attempts: 0,
+          });
+          if (isOnline) {
+            await flushPendingQueue({ silent: false });
+          } else {
+            showQueuedNoticeToast('Offline reversal queued for automatic sync.');
+          }
+          return;
         }
-        clearPendingDeletes([id]);
+
+        await executeAutoSave(
+          `rev:${id}`,
+          () => reverseTransactionInFirestore(uid, id),
+          () => ({
+            queueId: createQueueId('q_rev'),
+            kind: 'reverse',
+            clientRequestId: reqId,
+            targetId: id,
+            createdAt: new Date().toISOString(),
+            attempts: 0,
+          }),
+          run
+        );
       } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Delete queued to sync with Cloud Database.');
+        if (err instanceof ConflictError) {
+          setConflictState({
+            entryId: id,
+            code: err.code,
+            attemptedPatch: { status: 'reversed', description: existing?.description },
+            serverTransaction: err.serverTransaction,
+          });
         }
-      } finally {
-        setIsCloudBusy(false);
       }
-    }
+    };
+    await run();
   };
 
-  const handleImportTransactions = async (imported: Partial<Transaction>[]) => {
+  // Delete transaction with offline queue support
+  const handleDeleteTransaction = async (
+    id: string,
+    expectedVersion?: number
+  ): Promise<void> => {
+    if (!uid) return;
+    const existing = transactionsRef.current.find((t) => t.id === id);
+    const reqId = createClientRequestId('del');
+    const isQueuedPendingNew = pendingQueue.some(
+      (op) => op.kind === 'create' && op.tempId === id
+    );
+
+    const run = async () => {
+      try {
+        if (isQueuedPendingNew) {
+          enqueueOp({
+            queueId: createQueueId('q_del'),
+            kind: 'delete',
+            clientRequestId: reqId,
+            targetId: id,
+            expectedVersion,
+            createdAt: new Date().toISOString(),
+            attempts: 0,
+          });
+          showQueuedNoticeToast('Removed unsynced local entry from pending queue.');
+          return;
+        }
+
+        await executeAutoSave(
+          `del:${id}`,
+          () => deleteTransactionInFirestore(uid, id),
+          () => ({
+            queueId: createQueueId('q_del'),
+            kind: 'delete',
+            clientRequestId: reqId,
+            targetId: id,
+            expectedVersion,
+            createdAt: new Date().toISOString(),
+            attempts: 0,
+          }),
+          run
+        );
+      } catch (err) {
+        if (err instanceof ConflictError) {
+          setConflictState({
+            entryId: id,
+            code: err.code,
+            attemptedPatch: { description: existing?.description },
+            serverTransaction: err.serverTransaction,
+          });
+        }
+        throw err;
+      }
+    };
+    await run();
+  };
+
+  // Clear register in Firestore
+  const handleClearTransactions = async (
+    targetRegister: 'ticket_counter' | 'supermarket' | 'all'
+  ): Promise<void> => {
+    if (!uid) return;
+    const reqId = createClientRequestId('clr');
+    const run = async () => {
+      await executeAutoSave(
+        `clr:${targetRegister}:${reqId}`,
+        () => clearRegisterInFirestore(uid, targetRegister),
+        () => ({
+          queueId: createQueueId('q_clr'),
+          kind: 'clear',
+          clientRequestId: reqId,
+          register: targetRegister,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        }),
+        run
+      );
+    };
+    await run();
+  };
+
+  // Import parsed Excel rows to Firestore
+  const handleImportTransactions = async (
+    imported: Partial<Transaction>[],
+    batchRequestId: string
+  ): Promise<void> => {
+    if (!uid) throw new Error('Please sign in with Google first.');
     const baseTime = Date.now();
-    const formatted: Transaction[] = imported.map((imp, idx) => ({
-      id: sanitizeId(`imp_${baseTime}_${idx}`),
+    const formatted: Partial<Transaction>[] = imported.map((imp, idx) => ({
+      id: sanitizeFirestoreId(`imp_${baseTime}_${idx}_${Math.random().toString(36).slice(2, 5)}`),
       timestamp: new Date().toISOString(),
       date: imp.date || new Date().toISOString().split('T')[0],
       register: imp.register || 'supermarket',
@@ -919,161 +825,143 @@ export default function App() {
       createdBy: 'Excel Import',
     }));
 
-    const nextLocal = [...localTransactionsRef.current, ...formatted];
-    commitLocalTransactions(nextLocal);
-    markPendingUpserts(formatted.map((t) => t.id));
+    const run = async () => {
+      await executeAutoSave(
+        `imp:${batchRequestId}`,
+        () => batchCreateTransactionsInFirestore(uid, formatted),
+        () => ({
+          queueId: createQueueId('q_imp'),
+          kind: 'batch_create',
+          batchRequestId,
+          transactions: formatted,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        }),
+        run
+      );
+    };
+    await run();
+  };
 
-    if (uid && accountReady && cloudSyncedOnce && formatted.length > 0) {
-      setIsCloudBusy(true);
-      try {
-        const needsInitialSeed =
-          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-        if (needsInitialSeed) {
-          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
-          clearPendingUpserts(nextLocal.map((t) => t.id));
-        } else {
-          await batchSaveTransactionsToFirestore(uid, formatted, false);
-          clearPendingUpserts(formatted.map((t) => t.id));
-        }
-      } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Imported entries saved locally and queued to sync with Cloud Database.');
-        }
-      } finally {
-        setIsCloudBusy(false);
-      }
+  // Save Bank Payments batch immediately to Firestore (with offline queue support)
+  const handleSaveBankPaymentBatch = async (
+    entries: Transaction[],
+    batchRequestId?: string
+  ): Promise<void> => {
+    if (!uid || entries.length === 0) return;
+    const reqId = batchRequestId || createClientRequestId('bp');
+    const normalized = entries.map((tx) => ({
+      ...tx,
+      id: sanitizeFirestoreId(tx.id || createClientRequestId('bp_row')),
+      register: 'bank_payment' as const,
+    }));
+    const run = async () => {
+      await executeAutoSave(
+        `bp:${reqId}`,
+        () => batchCreateTransactionsInFirestore(uid, normalized),
+        () => ({
+          queueId: createQueueId('q_bp'),
+          kind: 'batch_create',
+          batchRequestId: reqId,
+          transactions: normalized,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        }),
+        run
+      );
+    };
+    await run();
+  };
+
+  // Apply approved Excel reconciliation diffs to Firestore
+  const handleApplyExcelReconciliation = async (
+    payload: ReconciliationApprovalPayload
+  ): Promise<void> => {
+    if (!uid) throw new Error('Please sign in with Google first.');
+    const reqId = createClientRequestId('recon');
+    const reconPayload = {
+      toAdd: payload.toAdd,
+      toUpdate: payload.toUpdate.map((u) => ({
+        id: u.existingTx.id,
+        expectedVersion: u.existingTx.version,
+        updatedData: u.updatedData,
+      })),
+      toDeleteIds: payload.toDeleteIds,
+    };
+    const run = async () => {
+      await executeAutoSave(
+        `recon:${reqId}`,
+        () => applyReconciliationInFirestore(uid, reconPayload),
+        () => ({
+          queueId: createQueueId('q_recon'),
+          kind: 'reconcile',
+          requestId: reqId,
+          payload: reconPayload,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        }),
+        run
+      );
+    };
+    await run();
+  };
+
+  // One-time import of existing localStorage cashbook records (preserves original local copy)
+  const handleConfirmLegacyImport = async (): Promise<LegacyImportResult> => {
+    if (!uid || !legacyPreview) {
+      throw new Error('No local cashbook records detected.');
     }
+    const res = await executeAutoSave(
+      'legacy_migrate',
+      () => importLegacyTransactionsToFirestore(uid, legacyPreview.transactions),
+      () => null
+    );
+    if (!res.result) {
+      throw new Error('Migration did not complete.');
+    }
+    markLegacyImportDismissedLocally();
+    setLegacyImportedInSession(true);
+    return res.result;
+  };
+
+  // Optional one-click baseline seed ONLY if DB has 0 entries and user asks for starter Desert Extreme ledger
+  const handleLoadBaselineLedger = async () => {
+    if (!uid) return;
+    const reqId = createClientRequestId('seed');
+    await executeAutoSave(
+      `seed:${reqId}`,
+      () =>
+        batchCreateTransactionsInFirestore(uid, INITIAL_TRANSACTIONS, {
+          markSeededFlag: true,
+        }),
+      () => null
+    );
   };
 
   const handleExportExcel = () => {
     void exportToExcel(transactions);
   };
 
-  const handleSaveBankPaymentBatch = async (entries: Transaction[]) => {
-    if (entries.length === 0) return;
-    const sanitizedEntries = entries.map((tx) => ({
-      ...tx,
-      id: sanitizeId(tx.id),
-      register: 'bank_payment' as const,
-    }));
-
-    const baseLocal = localTransactionsRef.current.length > 0 ? localTransactionsRef.current : INITIAL_TRANSACTIONS;
-    const mergedWithLocal = [...baseLocal, ...sanitizedEntries];
-
-    commitLocalTransactions(mergedWithLocal);
-    markPendingUpserts(sanitizedEntries.map((t) => t.id));
-
-    if (uid && accountReady && cloudSyncedOnce) {
-      setIsCloudBusy(true);
-      try {
-        const needsInitialSeed =
-          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-        if (needsInitialSeed) {
-          await batchSaveTransactionsToFirestore(uid, mergedWithLocal, true);
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
-          clearPendingUpserts(mergedWithLocal.map((t) => t.id));
-        } else {
-          await batchSaveTransactionsToFirestore(uid, sanitizedEntries, false);
-          clearPendingUpserts(sanitizedEntries.map((t) => t.id));
-        }
-      } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Bank payments saved locally and queued to sync with Cloud Database.');
-        }
-      } finally {
-        setIsCloudBusy(false);
-      }
-    }
-  };
-
-  const handleApplyExcelReconciliation = async (payload: ReconciliationApprovalPayload) => {
-    const sanitizedAdds = payload.toAdd.map((tx) => ({
-      ...tx,
-      id: sanitizeId(tx.id),
-    }));
-    const updateMap = new Map(
-      payload.toUpdate.map((u) => [u.existingTx.id, u.updatedData])
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-200 flex flex-col items-center justify-center gap-3 p-6">
+        <Loader2 className="w-8 h-8 animate-spin text-emerald-400" />
+        <div className="text-sm font-semibold">Connecting to Firebase Cloud Cashbook...</div>
+      </div>
     );
-    const deleteSet = new Set(payload.toDeleteIds);
+  }
 
-    const baseList = localTransactionsRef.current;
-    const updated = baseList
-      .filter((t) => !deleteSet.has(t.id))
-      .map((t) => {
-        const patch = updateMap.get(t.id);
-        if (!patch) return t;
-        return {
-          ...t,
-          ...patch,
-          journalEntries: generateJournalEntries(
-            patch.type || t.type,
-            patch.sourceAccount || t.sourceAccount,
-            patch.targetAccount || t.targetAccount,
-            patch.amount !== undefined ? patch.amount : t.amount
-          ),
-          history: [
-            ...(t.history || []),
-            {
-              timestamp: new Date().toISOString(),
-              action: 'RECONCILED',
-              changes: 'Approved update from Excel reconciliation',
-            },
-          ],
-        };
-      });
-    const nextLocal = [...updated, ...sanitizedAdds];
-
-    commitLocalTransactions(nextLocal);
-    markPendingUpserts([
-      ...sanitizedAdds.map((t) => t.id),
-      ...payload.toUpdate.map((u) => u.existingTx.id),
-    ]);
-    markPendingDeletes(payload.toDeleteIds);
-
-    if (uid && accountReady && cloudSyncedOnce) {
-      setIsCloudBusy(true);
-      try {
-        const needsInitialSeed =
-          !seededDefaultLedgerRef.current && cloudTransactionsRef.current.length === 0;
-        if (needsInitialSeed) {
-          await batchSaveTransactionsToFirestore(uid, nextLocal, true);
-          seededDefaultLedgerRef.current = true;
-          setSeededDefaultLedger(true);
-          clearPendingUpserts(nextLocal.map((t) => t.id));
-          clearPendingDeletes(payload.toDeleteIds);
-        } else {
-          await batchApplyReconciliationToFirestore(uid, {
-            toAdd: sanitizedAdds,
-            toUpdate: payload.toUpdate,
-            toDeleteIds: payload.toDeleteIds,
-          });
-          clearPendingUpserts([
-            ...sanitizedAdds.map((t) => t.id),
-            ...payload.toUpdate.map((u) => u.existingTx.id),
-          ]);
-          clearPendingDeletes(payload.toDeleteIds);
-        }
-      } catch (err) {
-        if (isFatalCloudError(err)) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        } else {
-          setAuthNotice('Reconciliation changes saved locally and queued to sync with Cloud Database.');
-        }
-      } finally {
-        setIsCloudBusy(false);
-      }
-    }
-  };
-
-  if (fatalError) {
-    throw fatalError;
+  if (!currentUser) {
+    return (
+      <DeviceAuthScreen
+        authError={authError}
+        onSignedIn={(user) => {
+          saveVerifiedDeviceCache(user);
+          setCurrentUser(user);
+          setAuthError(null);
+        }}
+      />
+    );
   }
 
   return (
@@ -1089,47 +977,38 @@ export default function App() {
         onExportExcel={handleExportExcel}
         isOnline={isOnline}
         onRunTests={() => setActiveTab('audit_tests')}
-        user={user}
-        authReady={authReady}
-        isCloudBusy={isCloudBusy}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
+        user={currentUser}
+        saveStatus={saveStatus}
+        pendingSyncCount={pendingSyncCount}
+        onRetrySave={() => void handleRetryOrSyncNow()}
+        onSignOut={() => void handleSignOut()}
       />
 
       <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 mt-4 sm:mt-6 space-y-4">
-        {/* Device-Only vs Cross-PC Sync clarity banner for Anonymous sessions */}
-        {authReady && user?.isAnonymous && !deviceSyncDismissed && (
-          <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl px-4 py-3 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-sm">
+        {/* Global Retry Banner if last DB write failed */}
+        {saveErrorBanner && (
+          <div className="bg-rose-50 border-2 border-rose-300 text-rose-900 rounded-2xl px-4 py-3 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-sm">
             <div className="flex items-start gap-2.5">
-              <Laptop className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
               <div>
-                <div className="font-bold text-amber-950">
-                  This PC is in Device-Only Cloud Mode (not synced with your other PC)
-                </div>
-                <p className="text-xs text-amber-800 mt-0.5">
-                  Automatic zero-login sync keeps a separate database per browser. To see entries made on your other PC, connect the <strong>same Google Account</strong> on both PCs.
-                </p>
+                <div className="font-bold">Database Connection / Save Notice</div>
+                <p className="text-xs text-rose-800">{saveErrorBanner}</p>
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
               <button
                 type="button"
-                onClick={handleSignIn}
-                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs transition shadow-sm"
+                disabled={isMutating || isFlushingQueue}
+                onClick={() => void handleRetryOrSyncNow()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition"
               >
-                Sync Across PCs (Google)
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry Save
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setDeviceSyncDismissed(true);
-                  try {
-                    sessionStorage.setItem(DEVICE_SYNC_DISMISSED_KEY, '1');
-                  } catch {
-                    // Ignore storage error
-                  }
-                }}
-                className="px-2.5 py-2 rounded-xl text-xs font-semibold text-amber-800 hover:bg-amber-100 transition"
+                onClick={() => setSaveErrorBanner(null)}
+                className="px-2.5 py-2 rounded-xl text-xs font-semibold text-rose-800 hover:bg-rose-100"
               >
                 Dismiss
               </button>
@@ -1137,97 +1016,89 @@ export default function App() {
           </div>
         )}
 
-        {/* Dismissible Cloud Auth notice shown only if user manually triggers Google Sync and hits an error */}
-        {authNotice && (
-          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs sm:text-sm flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>{authNotice}</span>
+        {/* Saved Successfully Toast Banner (shown ONLY after Firestore confirms write) */}
+        {savedFlashText && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-emerald-50 border border-emerald-300 text-emerald-950 rounded-2xl px-4 py-2.5 text-xs sm:text-sm flex items-center justify-between gap-3 shadow-sm"
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{savedFlashText}</span>
             </div>
             <button
               type="button"
-              onClick={() => setAuthNotice(null)}
-              className="text-xs font-semibold text-amber-800 hover:underline shrink-0"
+              onClick={() => setSavedFlashText(null)}
+              className="text-xs font-semibold text-emerald-800 hover:underline"
             >
               Dismiss
             </button>
           </div>
         )}
 
-        {cloudHasOutdatedTicketCounter && (
-          <div className="bg-amber-950 text-white rounded-2xl p-4 sm:p-5 border border-amber-700 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
-                <CloudUpload className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white">
-                  Updated Dec 1–8 Ticket Counter Data Ready (+799.89 AED Positive Balance)
-                </h3>
-                <p className="text-xs text-amber-200">
-                  Your Cloud Database still has the previous Dec 1–7 Ticket Counter entries (-436.66 AED). Tap to remove all old Ticket Counter entries and load the 88 updated entries while keeping Supermarket intact.
-                </p>
-              </div>
+        {/* Pending Queue Confirmation Notice */}
+        {queuedNoticeText && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl px-4 py-2.5 text-xs sm:text-sm flex items-center justify-between gap-3 shadow-sm"
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              <CloudUpload className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>{queuedNoticeText}</span>
             </div>
             <button
               type="button"
-              disabled={isCloudBusy}
-              onClick={handleReplaceTicketCounterInCloud}
-              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-xs sm:text-sm transition shrink-0"
+              onClick={() => setQueuedNoticeText(null)}
+              className="text-xs font-semibold text-amber-800 hover:underline"
             >
-              {isCloudBusy ? (
-                <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
-              ) : (
-                <CloudUpload className="w-4 h-4 mr-1.5" />
-              )}
-              Update Cloud Ticket Counter
+              Dismiss
             </button>
           </div>
         )}
 
-        {authReady && user && cloudSyncedOnce && cloudTransactions.length === 0 && !seededDefaultLedger && (
-          <div className="bg-emerald-950 text-white rounded-2xl p-4 sm:p-5 border border-emerald-800 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        {/* One-Time Existing localStorage Cashbook Import Banner */}
+        {legacyPreview && !legacyImportedInSession && !legacyBannerDismissed && (
+          <LocalImportModal
+            preview={legacyPreview}
+            dbRecordCount={transactions.length}
+            onConfirmImport={handleConfirmLegacyImport}
+            onDismiss={() => {
+              markLegacyImportDismissedLocally();
+              setLegacyBannerDismissed(true);
+            }}
+          />
+        )}
+
+        {/* Optional Starter Baseline Loader if Shared Firestore DB is Empty */}
+        {ledgerLoaded && transactions.length === 0 && !legacyPreview && (
+          <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 border border-slate-700 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="flex items-start sm:items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
                 <CloudUpload className="w-5 h-5" />
               </div>
               <div>
                 <h3 className="text-sm font-bold text-white">
-                  Save Your {localTransactions.length || INITIAL_TRANSACTIONS.length} Desert Extreme Entries to Cloud Database
+                  Firebase Cloud Cashbook Is Ready (0 Entries)
                 </h3>
-                <p className="text-xs text-emerald-200">
-                  Your cloud database is connected. Tap once to upload your Ticket Counter and Supermarket ledger entries into Firestore.
+                <p className="text-xs text-slate-300">
+                  Start fresh by recording a transaction, or load the Desert Extreme Adventure baseline ledger ({INITIAL_TRANSACTIONS.length} entries).
                 </p>
               </div>
             </div>
             <button
               type="button"
-              disabled={isCloudBusy}
-              onClick={handleSyncLocalLedgerToCloud}
+              disabled={isMutating || isFlushingQueue}
+              onClick={() => void handleLoadBaselineLedger()}
               className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-xs sm:text-sm transition shrink-0"
             >
-              {isCloudBusy ? (
+              {isMutating ? (
                 <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
               ) : (
                 <CloudUpload className="w-4 h-4 mr-1.5" />
               )}
-              Save All Entries to Database
-            </button>
-          </div>
-        )}
-
-        {syncMessage && (
-          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-2.5 text-xs sm:text-sm flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span className="font-medium">{syncMessage}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSyncMessage(null)}
-              className="text-xs font-semibold text-emerald-700 hover:underline"
-            >
-              Dismiss
+              Load Desert Extreme Baseline ({INITIAL_TRANSACTIONS.length})
             </button>
           </div>
         )}
@@ -1256,8 +1127,8 @@ export default function App() {
               setIsAddModalOpen(true);
             }}
             onReverseTransaction={handleReverseTransaction}
-            onDeleteTransaction={handleDeleteTransaction}
-            onClearTransactions={handleClearTransactions}
+            onDeleteTransaction={(id) => void handleDeleteTransaction(id)}
+            onClearTransactions={(reg) => void handleClearTransactions(reg)}
           />
         )}
 
@@ -1274,8 +1145,8 @@ export default function App() {
               setIsAddModalOpen(true);
             }}
             onReverseTransaction={handleReverseTransaction}
-            onDeleteTransaction={handleDeleteTransaction}
-            onClearTransactions={handleClearTransactions}
+            onDeleteTransaction={(id) => void handleDeleteTransaction(id)}
+            onClearTransactions={(reg) => void handleClearTransactions(reg)}
           />
         )}
 
@@ -1292,8 +1163,8 @@ export default function App() {
               setIsAddModalOpen(true);
             }}
             onReverseTransaction={handleReverseTransaction}
-            onDeleteTransaction={handleDeleteTransaction}
-            onClearTransactions={handleClearTransactions}
+            onDeleteTransaction={(id) => void handleDeleteTransaction(id)}
+            onClearTransactions={(reg) => void handleClearTransactions(reg)}
           />
         )}
 
@@ -1306,8 +1177,8 @@ export default function App() {
               setIsAddModalOpen(true);
             }}
             onReverseTransaction={handleReverseTransaction}
-            onDeleteTransaction={handleDeleteTransaction}
-            isCloudBusy={isCloudBusy}
+            onDeleteTransaction={(id) => void handleDeleteTransaction(id)}
+            isCloudBusy={isMutating || isFlushingQueue}
           />
         )}
 
@@ -1338,13 +1209,29 @@ export default function App() {
             transactions={transactions}
             onAddTransaction={handleAddTransaction}
             onApplyExcelReconciliation={handleApplyExcelReconciliation}
-            isCloudConnected={Boolean(user && accountReady)}
-            isCloudBusy={isCloudBusy}
+            isCloudConnected={Boolean(currentUser) && ledgerLoaded && isOnline}
+            isCloudBusy={isMutating || isFlushingQueue}
             initialMode={activeTab === 'excel_reconciliation' ? 'excel_db' : 'physical_cash'}
           />
         )}
 
         {activeTab === 'audit_tests' && <AuditTestReportView />}
+
+        {activeTab === 'help_tutorial' && (
+          <TutorialView
+            saveStatus={saveStatus}
+            pendingSyncCount={pendingSyncCount}
+            isOnline={isOnline}
+            onOpenAddModal={() => {
+              setEditingTransaction(null);
+              setIsAddModalOpen(true);
+            }}
+            onExportExcel={handleExportExcel}
+            onCheckConnection={() => void handleCheckConnectionNow()}
+            onSyncNow={() => void handleRetryOrSyncNow()}
+            onGoToRegister={(reg) => setActiveTab(reg)}
+          />
+        )}
       </main>
 
       <AddTransactionModal
@@ -1368,7 +1255,42 @@ export default function App() {
         existingTransactions={transactions}
       />
 
-      <OfflineIndicator />
+      <ConflictModal
+        conflict={conflictState}
+        onUseServerVersion={() => {
+          setConflictState(null);
+          setIsAddModalOpen(false);
+          setEditingTransaction(null);
+          void reloadLedgerOnce();
+        }}
+        onKeepEditing={() => {
+          if (conflictState?.serverTransaction) {
+            setEditingTransaction(conflictState.serverTransaction);
+          }
+          setConflictState(null);
+        }}
+        onOverwriteWithMine={() => {
+          if (!conflictState?.serverTransaction) return;
+          const srv = conflictState.serverTransaction;
+          const patch = conflictState.attemptedPatch;
+          setConflictState(null);
+          void handleUpdateTransaction(srv.id, srv.version || 1, patch)
+            .then(() => {
+              setIsAddModalOpen(false);
+              setEditingTransaction(null);
+            })
+            .catch(() => {
+              // ConflictModal will re-open if locked/deleted
+            });
+        }}
+      />
+
+      <OfflineIndicator
+        isOnline={isOnline}
+        pendingSyncCount={pendingSyncCount}
+        isSyncing={isFlushingQueue}
+        onSyncNow={() => void handleRetryOrSyncNow()}
+      />
     </div>
   );
 }

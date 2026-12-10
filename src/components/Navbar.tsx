@@ -1,31 +1,45 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   BarChart3,
   Building2,
+  CheckCircle2,
   ChevronDown,
-  Cloud,
+  Clock,
+  CloudUpload,
   Database,
   Download,
   FileSpreadsheet,
   GitCompare,
+  HelpCircle,
+  KeyRound,
   Landmark,
   LayoutDashboard,
   Loader2,
-  LogIn,
   LogOut,
   Menu,
   PlusCircle,
   ReceiptText,
+  RefreshCw,
   Scale,
   ShieldCheck,
   Store,
   Ticket,
+  UserCheck,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
+import { CloudUserInfo } from '../services/firestoreLedger';
 import { PWAInstallButton } from './PWAInstallButton';
+
+export type CloudSaveStatus =
+  | 'connected'
+  | 'saving'
+  | 'saved'
+  | 'offline'
+  | 'pending_sync'
+  | 'error';
 
 interface NavbarProps {
   activeTab: string;
@@ -35,10 +49,10 @@ interface NavbarProps {
   onExportExcel: () => void;
   isOnline: boolean;
   onRunTests: () => void;
-  user: User | null;
-  authReady: boolean;
-  isCloudBusy: boolean;
-  onSignIn: () => void;
+  user: CloudUserInfo | null;
+  saveStatus: CloudSaveStatus;
+  pendingSyncCount?: number;
+  onRetrySave?: () => void;
   onSignOut: () => void;
 }
 
@@ -161,6 +175,12 @@ const ALL_FLAT_ITEMS: NavChildItem[] = [
     icon: LayoutDashboard,
   },
   ...NAV_GROUPS.flatMap((g) => g.items),
+  {
+    id: 'help_tutorial',
+    label: 'Help & Tutorial',
+    description: 'Step-by-step user guide',
+    icon: HelpCircle,
+  },
 ];
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -171,9 +191,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   onExportExcel,
   isOnline,
   user,
-  authReady,
-  isCloudBusy,
-  onSignIn,
+  saveStatus,
+  pendingSyncCount = 0,
+  onRetrySave,
   onSignOut,
 }) => {
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
@@ -217,13 +237,101 @@ export const Navbar: React.FC<NavbarProps> = ({
     setMobileMenuOpen(false);
   };
 
+  const renderSavePill = (compact = false) => {
+    if (saveStatus === 'saving') {
+      return (
+        <span
+          title="Saving changes to Firebase Firestore..."
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold whitespace-nowrap"
+        >
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+          <span>{compact ? 'Saving' : 'Saving...'}</span>
+        </span>
+      );
+    }
+    if (saveStatus === 'error') {
+      return (
+        <button
+          type="button"
+          onClick={onRetrySave}
+          title="Database save error — click to retry"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition shadow-sm whitespace-nowrap"
+        >
+          <AlertTriangle className="w-3.5 h-3.5" />
+          <span>{compact ? 'Error' : 'Error · Retry'}</span>
+          <RefreshCw className="w-3 h-3" />
+        </button>
+      );
+    }
+    if (saveStatus === 'offline') {
+      return (
+        <span
+          title="Internet offline — entries save locally to Pending Sync queue"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-bold whitespace-nowrap"
+        >
+          <WifiOff className="w-3.5 h-3.5 text-amber-400" />
+          <span>
+            {compact
+              ? pendingSyncCount > 0
+                ? `Off (${pendingSyncCount})`
+                : 'Offline'
+              : pendingSyncCount > 0
+                ? `Offline · ${pendingSyncCount} Pending`
+                : 'Offline'}
+          </span>
+        </span>
+      );
+    }
+    if (saveStatus === 'pending_sync') {
+      return (
+        <button
+          type="button"
+          onClick={onRetrySave}
+          title="Pending records waiting to synchronize with database — click to sync now"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-bold transition whitespace-nowrap"
+        >
+          {compact ? (
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+          ) : (
+            <CloudUpload className="w-3.5 h-3.5 text-amber-400" />
+          )}
+          <span>
+            {compact
+              ? `Pending (${pendingSyncCount})`
+              : `Pending Sync (${pendingSyncCount})`}
+          </span>
+        </button>
+      );
+    }
+    if (saveStatus === 'saved') {
+      return (
+        <span
+          title="Database confirmed your changes"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold whitespace-nowrap"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+          <span>{compact ? 'Saved' : 'Saved Successfully'}</span>
+        </span>
+      );
+    }
+    return (
+      <span
+        title="Connected to shared Firebase Firestore database"
+        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/80 text-slate-300 text-xs font-medium whitespace-nowrap"
+      >
+        <Database className="w-3.5 h-3.5 text-emerald-400" />
+        <span>Connected</span>
+      </span>
+    );
+  };
+
   return (
     <header
       ref={navContainerRef}
       className="bg-slate-900 text-white shadow-xl sticky top-0 z-40 border-b border-slate-800"
     >
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-        {/* Top Row: Brand, Cloud Auth, Actions */}
+        {/* Top Row: Brand, Device Status, Save Confirmation & Actions */}
         <div className="flex items-center justify-between h-14 sm:h-16 gap-2">
           <button
             type="button"
@@ -238,59 +346,27 @@ export const Navbar: React.FC<NavbarProps> = ({
                 CashLedger Pro
               </h1>
               <p className="hidden sm:block text-xs text-slate-400">
-                Desert Extreme Adventure &bull; Cloud Ledger
+                Desert Extreme Adventure &bull; Shared Multi-PC Firebase Cloud Ledger
               </p>
             </div>
           </button>
 
           <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
-            {/* Mobile Cloud Auth & Connection */}
+            {/* Mobile Save & Account */}
             <div className="flex md:hidden items-center gap-1.5">
-              {authReady &&
-                (user ? (
-                  user.isAnonymous ? (
-                    <button
-                      type="button"
-                      onClick={onSignIn}
-                      title="Device-only Cloud DB — Tap to connect the same Google Account on all PCs for cross-PC sync"
-                      className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 font-medium"
-                    >
-                      {isCloudBusy ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Cloud className="w-3 h-3 text-amber-300" />
-                      )}
-                      <span>This PC</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onSignOut}
-                      title={`Signed in as ${user.email || user.displayName || 'Account'} — Tap to Sign Out`}
-                      className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-medium"
-                    >
-                      {isCloudBusy ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Cloud className="w-3 h-3" />
-                      )}
-                      <span className="max-w-[72px] truncate">
-                        {user.displayName?.split(' ')[0] || 'Cloud'}
-                      </span>
-                      <LogOut className="w-3 h-3 text-slate-400" />
-                    </button>
-                  )
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onSignIn}
-                    title="Optional: connect Google Account for cross-device sync"
-                    className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-medium transition"
-                  >
-                    <Cloud className="w-3 h-3 text-blue-400" />
-                    <span>Cloud</span>
-                  </button>
-                ))}
+              {renderSavePill(true)}
+              <button
+                type="button"
+                onClick={onSignOut}
+                title={user?.email ? `Signed in as ${user.email} — Click to sign out` : 'Sign out'}
+                className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-medium transition"
+              >
+                <KeyRound className="w-3 h-3 text-emerald-400" />
+                <span className="max-w-[72px] truncate">
+                  {user?.email?.split('@')[0] || 'Account'}
+                </span>
+                <LogOut className="w-3 h-3 text-slate-400" />
+              </button>
               <div className="flex items-center text-[11px] px-2 py-1 rounded-md bg-slate-800/80 border border-slate-700/80">
                 {isOnline ? (
                   <span className="flex items-center text-emerald-400">
@@ -329,55 +405,27 @@ export const Navbar: React.FC<NavbarProps> = ({
                 Export
               </button>
 
-              {authReady &&
-                (user ? (
-                  user.isAnonymous ? (
-                    <button
-                      type="button"
-                      onClick={onSignIn}
-                      title="Connected to Firestore for THIS browser only. Sign in with the same Google Account on all PCs to share entries across devices."
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs text-amber-200 font-semibold transition"
-                    >
-                      {isCloudBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Cloud className="w-3.5 h-3.5 text-amber-300" />
-                      )}
-                      <span>This PC Only &bull; Sync PCs</span>
-                    </button>
-                  ) : (
-                    <div className="flex items-center space-x-2 pl-2 border-l border-slate-800">
-                      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 font-medium">
-                        {isCloudBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Cloud className="w-3.5 h-3.5" />
-                        )}
-                        <span className="max-w-[110px] truncate">
-                          {user.displayName || user.email || 'Cloud DB'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onSignOut}
-                        title="Sign out"
-                        className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
-                      >
-                        <LogOut className="w-4 h-4" />
-                      </button>
-                    </div>
-                  )
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onSignIn}
-                    title="Optional: link Google Account for cross-device sync"
-                    className="inline-flex items-center px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-sm border border-slate-700 transition"
-                  >
-                    <LogIn className="w-4 h-4 mr-1.5 text-blue-400" />
-                    Google Sync
-                  </button>
-                ))}
+              <div className="pl-2 border-l border-slate-800 flex items-center gap-2">
+                {renderSavePill(false)}
+
+                <div
+                  title={user?.email || 'Signed in with Google'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 text-xs font-semibold"
+                >
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="max-w-[140px] truncate">
+                    {user?.email || user?.displayName || 'Google Sync'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  title="Sign out of Google Cloud Sync"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
 
               <div className="flex items-center pl-2 border-l border-slate-800 text-xs text-slate-400 space-x-1.5">
                 {isOnline ? (
@@ -394,7 +442,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
 
-        {/* Mobile Quick Actions + Menu Dropdown Trigger (Galaxy S22 Ultra & phones) */}
+        {/* Mobile Quick Actions + Menu Dropdown Trigger */}
         <div className="flex md:hidden items-center gap-2 pb-2.5">
           <button
             type="button"
@@ -494,6 +542,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                 })}
               </div>
             ))}
+
+            <button
+              type="button"
+              onClick={() => handleSelectTab('help_tutorial')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs font-semibold transition ${
+                activeTab === 'help_tutorial'
+                  ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/30'
+                  : 'bg-slate-800/60 text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              <HelpCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Help &amp; User Tutorial</span>
+            </button>
           </div>
         )}
 
@@ -588,6 +649,23 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => handleSelectTab('help_tutorial')}
+            className={`ml-auto flex items-center px-3.5 py-2 rounded-lg text-sm font-medium transition-all ${
+              activeTab === 'help_tutorial'
+                ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 shadow-sm'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            <HelpCircle
+              className={`w-4 h-4 mr-2 shrink-0 ${
+                activeTab === 'help_tutorial' ? 'text-emerald-400' : 'text-slate-400'
+              }`}
+            />
+            Help &amp; Tutorial
+          </button>
         </nav>
       </div>
     </header>

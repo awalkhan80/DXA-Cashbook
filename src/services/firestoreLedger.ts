@@ -1,38 +1,164 @@
 import {
+  Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  waitForPendingWrites,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
-import { JournalEntryLine, Transaction } from '../types/accounting';
-import { generateJournalEntries } from '../utils/accountingEngine';
+import {
+  OperationType,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  signInWithPopup,
+  signOut,
+} from '../firebase';
+import {
+  JournalEntryLine,
+  Transaction,
+  TransactionType,
+  VatStatus,
+} from '../types/accounting';
+import { calculateBalances, generateJournalEntries } from '../utils/accountingEngine';
 
-// Limits synchronized verbatim with firebase-blueprint.json & firestore.rules
-const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_ID_LEN = 128;
-const MAX_TIMESTAMP_LEN = 64;
-const MAX_ACCOUNT_LEN = 120;
-const MAX_DESC_LEN = 300;
-const MAX_CATEGORY_LEN = 120;
-const MAX_CREATED_BY_LEN = 120;
-const MAX_SUPPLIER_LEN = 120;
-const MAX_REF_LEN = 80;
-const MAX_JOURNAL_LEN = 10;
-const MAX_HISTORY_LEN = 30;
-const MAX_AMOUNT = 100000000;
+const WRITE_BATCH_CHUNK_SIZE = 400;
+const PENDING_WRITES_WAIT_TIMEOUT_MS = 8000;
 
-const VALID_REGISTERS = ['ticket_counter', 'supermarket', 'general', 'bank_payment'] as const;
-const VALID_TYPES = [
+export interface CloudUserInfo {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  emailVerified: boolean;
+}
+
+export interface LegacyImportResult {
+  insertedCount: number;
+  skippedDuplicateCount: number;
+  totalSubmittedCount: number;
+  dbTotalCount: number;
+  verifiedNetReceiptsAed: number;
+  verifiedNetPaymentsAed: number;
+  verifiedCombinedCashAed: number;
+  alreadyCompletedEarlier: boolean;
+}
+
+export class ConflictError extends Error {
+  code: 'VERSION_CONFLICT' | 'ENTRY_DELETED';
+  serverTransaction: Transaction | null;
+  deletedId?: string;
+
+  constructor(payload: {
+    error?: string;
+    code?: 'VERSION_CONFLICT' | 'ENTRY_DELETED';
+    serverTransaction?: Transaction | null;
+    deletedId?: string;
+  }) {
+    super(payload.error || 'Conflict detected while saving entry.');
+    this.name = 'ConflictError';
+    this.code = payload.code || 'VERSION_CONFLICT';
+    this.serverTransaction = payload.serverTransaction ?? null;
+    this.deletedId = payload.deletedId;
+  }
+}
+
+export function createClientRequestId(prefix = 'req'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function sanitizeFirestoreId(raw: string, fallbackPrefix = 'tx'): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  if (cleaned.length > 0) return cleaned;
+  return `${fallbackPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function isPermissionDeniedError(err: unknown): boolean {
+  if (!err) return false;
+  const code = typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  if (code === 'permission-denied') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied');
+}
+
+export function isConnectivityOrTransientError(err: unknown): boolean {
+  if (err instanceof ConflictError || isPermissionDeniedError(err)) {
+    return false;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code).toLowerCase()
+      : '';
+  if (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'resource-exhausted' ||
+    code === 'aborted' ||
+    code === 'cancelled' ||
+    code === 'auth/network-request-failed'
+  ) {
+    return true;
+  }
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes('the client is offline') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('networkerror') ||
+      msg.includes('network request failed') ||
+      msg.includes('network-request-failed') ||
+      msg.includes('timed out') ||
+      msg.includes('unavailable') ||
+      msg.includes('timeout')
+    );
+  }
+  return false;
+}
+
+export function formatReadableFirestoreError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
+    if (parsed && parsed.error) {
+      if (parsed.error.includes('Missing or insufficient permissions')) {
+        return `Firestore permission check rejected (${parsed.operationType || 'write'} on ${parsed.path || 'ledger'}). Verify you are signed in with Google.`;
+      }
+      return parsed.error;
+    }
+  } catch {
+    // Plain message
+  }
+  return raw;
+}
+
+const VALID_REGISTERS = new Set<Transaction['register']>([
+  'ticket_counter',
+  'supermarket',
+  'general',
+  'bank_payment',
+]);
+
+const VALID_TYPES = new Set<TransactionType>([
   'receipt',
   'expense',
   'bank_withdrawal',
@@ -42,413 +168,598 @@ const VALID_TYPES = [
   'shortage',
   'surplus',
   'reversal',
-] as const;
-const VALID_VAT_STATUS = ['included', 'excluded', 'no_vat', 'unknown'] as const;
+]);
 
-export function sanitizeId(rawId: string, prefix = 'tx'): string {
-  const cleaned = String(rawId || '')
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, MAX_ID_LEN);
-  if (cleaned && ID_PATTERN.test(cleaned)) {
-    return cleaned;
-  }
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-}
-
-function clampString(val: unknown, maxLen: number, fallback: string): string {
-  const trimmed = String(val ?? '').trim().slice(0, maxLen);
-  return trimmed.length > 0 ? trimmed : fallback;
-}
+const VALID_VAT_STATUS = new Set<VatStatus>(['included', 'excluded', 'no_vat', 'unknown']);
 
 function clampNumber(val: unknown, min: number, max: number, fallback = 0): number {
   const num = Number(val);
   if (!Number.isFinite(num)) return fallback;
-  return Math.min(max, Math.max(min, num));
+  const rounded = Math.round(num * 100) / 100;
+  return Math.min(max, Math.max(min, rounded));
 }
 
-function sanitizeDateStr(raw: unknown): string {
-  const str = String(raw ?? '').trim();
-  if (DATE_PATTERN.test(str)) return str;
+function normalizeDateStr(raw: unknown): string {
+  const s = String(raw || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (s) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().split('T')[0];
+    }
+  }
   return new Date().toISOString().split('T')[0];
 }
 
-function sanitizeRegister(raw: unknown): Transaction['register'] {
-  if (VALID_REGISTERS.includes(raw as Transaction['register'])) {
-    return raw as Transaction['register'];
-  }
-  return 'ticket_counter';
+function sanitizeStr(val: unknown, maxLen: number, fallback = ''): string {
+  const s = String(val ?? '').trim();
+  if (!s) return fallback.slice(0, maxLen);
+  return s.slice(0, maxLen);
 }
 
-function sanitizeType(raw: unknown): Transaction['type'] {
-  if (VALID_TYPES.includes(raw as Transaction['type'])) {
-    return raw as Transaction['type'];
-  }
-  return 'receipt';
-}
-
-function sanitizeVatStatus(raw: unknown): Transaction['vatStatus'] {
-  if (VALID_VAT_STATUS.includes(raw as Transaction['vatStatus'])) {
-    return raw as Transaction['vatStatus'];
-  }
-  return 'no_vat';
-}
-
-function sanitizeJournalEntries(
-  entries: JournalEntryLine[] | undefined,
-  type: Transaction['type'],
+function sanitizeJournalLines(
+  rawLines: unknown,
+  type: TransactionType,
   sourceAccount: string,
   targetAccount: string,
   amount: number
 ): JournalEntryLine[] {
-  const base =
-    Array.isArray(entries) && entries.length > 0
-      ? entries
-      : generateJournalEntries(type, sourceAccount, targetAccount, amount);
-
-  const sanitized = base.slice(0, MAX_JOURNAL_LEN).map((entry) => ({
-    debitAccount: clampString(entry?.debitAccount, MAX_ACCOUNT_LEN, targetAccount),
-    creditAccount: clampString(entry?.creditAccount, MAX_ACCOUNT_LEN, sourceAccount),
-    amount: clampNumber(entry?.amount, -MAX_AMOUNT, MAX_AMOUNT, amount),
-  }));
-
-  if (sanitized.length === 0) {
-    return [
+  let candidates: JournalEntryLine[] = [];
+  if (Array.isArray(rawLines) && rawLines.length > 0) {
+    candidates = rawLines
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        debitAccount: sanitizeStr(item.debitAccount, 120, targetAccount),
+        creditAccount: sanitizeStr(item.creditAccount, 120, sourceAccount),
+        amount: clampNumber(item.amount, -100000000, 100000000, amount),
+      }));
+  }
+  if (candidates.length === 0) {
+    candidates = generateJournalEntries(type, sourceAccount, targetAccount, amount).map((line) => ({
+      debitAccount: sanitizeStr(line.debitAccount, 120, targetAccount),
+      creditAccount: sanitizeStr(line.creditAccount, 120, sourceAccount),
+      amount: clampNumber(line.amount, -100000000, 100000000, amount),
+    }));
+  }
+  if (candidates.length === 0) {
+    candidates = [
       {
-        debitAccount: targetAccount,
-        creditAccount: sourceAccount,
+        debitAccount: sanitizeStr(targetAccount, 120, 'Cash'),
+        creditAccount: sanitizeStr(sourceAccount, 120, 'Revenue'),
         amount,
       },
     ];
   }
-  return sanitized;
+  return candidates.slice(0, 10);
 }
 
-function sanitizeHistory(
-  history: Transaction['history']
-): NonNullable<Transaction['history']> | undefined {
-  if (!Array.isArray(history) || history.length === 0) return undefined;
-  return history.slice(-MAX_HISTORY_LEN).map((item) => ({
-    timestamp: clampString(item?.timestamp, MAX_TIMESTAMP_LEN, new Date().toISOString()),
-    action: clampString(item?.action, 40, 'EDITED'),
-    changes: clampString(item?.changes, MAX_DESC_LEN, 'Transaction updated'),
-  }));
+function sanitizeHistoryList(
+  rawHistory: unknown
+): { timestamp: string; action: string; changes: string }[] {
+  if (!Array.isArray(rawHistory)) return [];
+  return rawHistory
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      timestamp: sanitizeStr(item.timestamp, 64, new Date().toISOString()),
+      action: sanitizeStr(item.action, 40, 'updated'),
+      changes: sanitizeStr(item.changes, 300, 'Entry updated'),
+    }))
+    .slice(-30);
 }
 
-function buildCreateTransactionPayload(tx: Transaction, uid: string) {
-  const id = sanitizeId(tx.id);
-  const type = sanitizeType(tx.type);
-  const register = sanitizeRegister(tx.register);
-  const sourceAccount = clampString(tx.sourceAccount, MAX_ACCOUNT_LEN, 'Cash Register');
-  const targetAccount = clampString(tx.targetAccount, MAX_ACCOUNT_LEN, 'Cash Register');
-  const amount = clampNumber(tx.amount, -MAX_AMOUNT, MAX_AMOUNT, 0);
+function timestampToIso(val: unknown): string | undefined {
+  if (!val) return undefined;
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string') return val;
+  return undefined;
+}
+
+export function firestoreDocToTransaction(
+  docId: string,
+  data: Record<string, unknown>,
+  hasPendingWrites = false
+): Transaction {
+  const register = VALID_REGISTERS.has(data.register as Transaction['register'])
+    ? (data.register as Transaction['register'])
+    : 'supermarket';
+  const type = VALID_TYPES.has(data.type as TransactionType)
+    ? (data.type as TransactionType)
+    : 'expense';
+  const vatStatus = VALID_VAT_STATUS.has(data.vatStatus as VatStatus)
+    ? (data.vatStatus as VatStatus)
+    : 'no_vat';
+
+  const tx: Transaction = {
+    id: String(data.id || docId),
+    timestamp: String(data.timestamp || new Date().toISOString()),
+    date: normalizeDateStr(data.date),
+    register,
+    type,
+    sourceAccount: String(data.sourceAccount || 'Cash'),
+    targetAccount: String(data.targetAccount || 'General'),
+    amount: Number(data.amount) || 0,
+    description: String(data.description || 'Cashbook Entry'),
+    category: String(data.category || 'General'),
+    vatStatus,
+    vatPercentage: Number(data.vatPercentage) || 0,
+    vatAmount: Number(data.vatAmount) || 0,
+    totalPaid: Number(data.totalPaid ?? data.amount) || 0,
+    status: data.status === 'reversed' ? 'reversed' : 'posted',
+    journalEntries: Array.isArray(data.journalEntries)
+      ? (data.journalEntries as JournalEntryLine[])
+      : [],
+    createdBy: String(data.createdBy || 'User'),
+    updatedAt: timestampToIso(data.updatedAt),
+    syncStatus: hasPendingWrites ? 'pending' : 'synced',
+  };
+
+  if (typeof data.supplierName === 'string' && data.supplierName) {
+    tx.supplierName = data.supplierName;
+  }
+  if (typeof data.invoiceNumber === 'string' && data.invoiceNumber) {
+    tx.invoiceNumber = data.invoiceNumber;
+  }
+  if (typeof data.referenceId === 'string' && data.referenceId) {
+    tx.referenceId = data.referenceId;
+  }
+  if (typeof data.isDuplicate === 'boolean') {
+    tx.isDuplicate = data.isDuplicate;
+  }
+  if (typeof data.originalTransactionId === 'string' && data.originalTransactionId) {
+    tx.originalTransactionId = data.originalTransactionId;
+  }
+  if (Array.isArray(data.history)) {
+    tx.history = sanitizeHistoryList(data.history);
+  }
+
+  return tx;
+}
+
+function buildCreateDocumentPayload(
+  raw: Partial<Transaction>,
+  uid: string,
+  txId: string,
+  forcePosted = false
+): Record<string, unknown> {
+  const register: Transaction['register'] = VALID_REGISTERS.has(
+    raw.register as Transaction['register']
+  )
+    ? (raw.register as Transaction['register'])
+    : 'supermarket';
+  const type: TransactionType = VALID_TYPES.has(raw.type as TransactionType)
+    ? (raw.type as TransactionType)
+    : 'expense';
+  const vatStatus: VatStatus = VALID_VAT_STATUS.has(raw.vatStatus as VatStatus)
+    ? (raw.vatStatus as VatStatus)
+    : 'no_vat';
+
+  const sourceAccount = sanitizeStr(raw.sourceAccount, 120, 'Cash');
+  const targetAccount = sanitizeStr(raw.targetAccount, 120, 'General');
+  const amount = clampNumber(raw.amount, -100000000, 100000000, 0);
+  const vatPercentage = clampNumber(raw.vatPercentage, 0, 100, 0);
+  const vatAmount = clampNumber(raw.vatAmount, 0, 100000000, 0);
+  const totalPaid = clampNumber(raw.totalPaid ?? amount, -100000000, 100000000, amount);
+  const description = sanitizeStr(raw.description, 300, sanitizeStr(raw.category, 300, 'Cashbook Entry'));
+  const category = sanitizeStr(raw.category, 120, 'General');
+  const createdBy = sanitizeStr(
+    raw.createdBy,
+    120,
+    auth.currentUser?.displayName || auth.currentUser?.email || 'User'
+  );
+  const journalEntries = sanitizeJournalLines(
+    raw.journalEntries,
+    type,
+    sourceAccount,
+    targetAccount,
+    amount
+  );
 
   const payload: Record<string, unknown> = {
-    id,
+    id: txId,
     ownerId: uid,
-    timestamp: clampString(tx.timestamp, MAX_TIMESTAMP_LEN, new Date().toISOString()),
-    date: sanitizeDateStr(tx.date),
+    timestamp: sanitizeStr(raw.timestamp, 64, new Date().toISOString()),
+    date: normalizeDateStr(raw.date),
     register,
     type,
     sourceAccount,
     targetAccount,
     amount,
-    description: clampString(tx.description, MAX_DESC_LEN, 'Cashbook Entry'),
-    category: clampString(tx.category, MAX_CATEGORY_LEN, 'General'),
-    vatStatus: sanitizeVatStatus(tx.vatStatus),
-    vatPercentage: clampNumber(tx.vatPercentage, 0, 100, 0),
-    vatAmount: clampNumber(tx.vatAmount, 0, MAX_AMOUNT, 0),
-    totalPaid: clampNumber(tx.totalPaid, -MAX_AMOUNT, MAX_AMOUNT, amount),
-    status: 'posted',
-    journalEntries: sanitizeJournalEntries(
-      tx.journalEntries,
-      type,
-      sourceAccount,
-      targetAccount,
-      amount
-    ),
-    createdBy: clampString(tx.createdBy, MAX_CREATED_BY_LEN, 'CashLedger User'),
+    description,
+    category,
+    vatStatus,
+    vatPercentage,
+    vatAmount,
+    totalPaid,
+    status: forcePosted ? 'posted' : raw.status === 'reversed' ? 'reversed' : 'posted',
+    journalEntries,
+    createdBy,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  if (typeof tx.supplierName === 'string' && tx.supplierName.trim()) {
-    payload.supplierName = tx.supplierName.trim().slice(0, MAX_SUPPLIER_LEN);
-  }
-  if (typeof tx.invoiceNumber === 'string' && tx.invoiceNumber.trim()) {
-    payload.invoiceNumber = tx.invoiceNumber.trim().slice(0, MAX_REF_LEN);
-  }
-  if (typeof tx.referenceId === 'string' && tx.referenceId.trim()) {
-    payload.referenceId = tx.referenceId.trim().slice(0, MAX_REF_LEN);
-  }
-  if (typeof tx.isDuplicate === 'boolean') {
-    payload.isDuplicate = tx.isDuplicate;
-  }
-  if (typeof tx.originalTransactionId === 'string' && tx.originalTransactionId.trim()) {
-    payload.originalTransactionId = sanitizeId(tx.originalTransactionId, 'orig');
-  }
-  const cleanHistory = sanitizeHistory(tx.history);
-  if (cleanHistory) {
-    payload.history = cleanHistory;
+  const supplierName = sanitizeStr(raw.supplierName, 120, '');
+  if (supplierName) payload.supplierName = supplierName;
+
+  const invoiceNumber = sanitizeStr(raw.invoiceNumber, 80, '');
+  if (invoiceNumber) payload.invoiceNumber = invoiceNumber;
+
+  const referenceId = sanitizeStr(raw.referenceId, 80, '');
+  if (referenceId) payload.referenceId = referenceId;
+
+  if (typeof raw.isDuplicate === 'boolean') {
+    payload.isDuplicate = raw.isDuplicate;
   }
 
-  return { id, payload };
+  const originalTransactionId = sanitizeStr(raw.originalTransactionId, 128, '');
+  if (originalTransactionId) {
+    payload.originalTransactionId = originalTransactionId;
+  }
+
+  const history = sanitizeHistoryList(raw.history);
+  if (history.length > 0) {
+    payload.history = history;
+  }
+
+  return payload;
+}
+
+function buildUpdateDocumentPatch(
+  existing: Transaction,
+  patch: Partial<Transaction>,
+  actionLabel = 'edited'
+): Record<string, unknown> {
+  const nextRegister = patch.register ?? existing.register;
+  const register: Transaction['register'] = VALID_REGISTERS.has(nextRegister)
+    ? nextRegister
+    : existing.register;
+
+  const nextType = patch.type ?? existing.type;
+  const type: TransactionType = VALID_TYPES.has(nextType) ? nextType : existing.type;
+
+  const nextVatStatus = patch.vatStatus ?? existing.vatStatus;
+  const vatStatus: VatStatus = VALID_VAT_STATUS.has(nextVatStatus)
+    ? nextVatStatus
+    : existing.vatStatus;
+
+  const sourceAccount = sanitizeStr(patch.sourceAccount ?? existing.sourceAccount, 120, 'Cash');
+  const targetAccount = sanitizeStr(patch.targetAccount ?? existing.targetAccount, 120, 'General');
+  const amount = clampNumber(patch.amount ?? existing.amount, -100000000, 100000000, 0);
+  const vatPercentage = clampNumber(
+    patch.vatPercentage ?? existing.vatPercentage,
+    0,
+    100,
+    0
+  );
+  const vatAmount = clampNumber(patch.vatAmount ?? existing.vatAmount, 0, 100000000, 0);
+  const totalPaid = clampNumber(
+    patch.totalPaid ?? (patch.amount !== undefined ? amount : existing.totalPaid),
+    -100000000,
+    100000000,
+    amount
+  );
+  const category = sanitizeStr(patch.category ?? existing.category, 120, 'General');
+  const description = sanitizeStr(
+    patch.description ?? existing.description,
+    300,
+    category || 'Cashbook Entry'
+  );
+  const date = normalizeDateStr(patch.date ?? existing.date);
+
+  const journalEntries = sanitizeJournalLines(
+    patch.journalEntries ?? generateJournalEntries(type, sourceAccount, targetAccount, amount),
+    type,
+    sourceAccount,
+    targetAccount,
+    amount
+  );
+
+  const existingHistory = sanitizeHistoryList(existing.history);
+  const historyEntry = {
+    timestamp: new Date().toISOString().slice(0, 64),
+    action: sanitizeStr(actionLabel, 40, 'edited'),
+    changes: sanitizeStr(
+      `Amount AED ${amount.toFixed(2)} | ${description}`,
+      300,
+      'Transaction updated'
+    ),
+  };
+  const nextHistory = [...existingHistory, historyEntry].slice(-30);
+
+  const updateData: Record<string, unknown> = {
+    date,
+    register,
+    type,
+    sourceAccount,
+    targetAccount,
+    amount,
+    description,
+    category,
+    vatStatus,
+    vatPercentage,
+    vatAmount,
+    totalPaid,
+    journalEntries,
+    history: nextHistory,
+    updatedAt: serverTimestamp(),
+  };
+
+  if ('supplierName' in patch) {
+    const val = sanitizeStr(patch.supplierName, 120, '');
+    if (val) {
+      updateData.supplierName = val;
+    } else if (existing.supplierName) {
+      updateData.supplierName = deleteField();
+    }
+  }
+
+  if ('invoiceNumber' in patch) {
+    const val = sanitizeStr(patch.invoiceNumber, 80, '');
+    if (val) {
+      updateData.invoiceNumber = val;
+    } else if (existing.invoiceNumber) {
+      updateData.invoiceNumber = deleteField();
+    }
+  }
+
+  if ('referenceId' in patch) {
+    const val = sanitizeStr(patch.referenceId, 80, '');
+    if (val) {
+      updateData.referenceId = val;
+    } else if (existing.referenceId) {
+      updateData.referenceId = deleteField();
+    }
+  }
+
+  return updateData;
+}
+
+async function waitForServerConfirmation(): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Internet connection is offline.');
+  }
+  let timerId: number | undefined;
+  try {
+    await Promise.race([
+      waitForPendingWrites(db),
+      new Promise<never>((_resolve, reject) => {
+        timerId = window.setTimeout(() => {
+          reject(new Error('Network request timed out waiting for Firestore confirmation.'));
+        }, PENDING_WRITES_WAIT_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+    }
+  }
+}
+
+export async function signInWithGoogle(): Promise<CloudUserInfo> {
+  const credential = await signInWithPopup(auth, googleProvider);
+  const u = credential.user;
+  return {
+    uid: u.uid,
+    email: u.email,
+    displayName: u.displayName,
+    photoURL: u.photoURL,
+    emailVerified: u.emailVerified,
+  };
+}
+
+export async function signOutFromGoogle(): Promise<void> {
+  await signOut(auth);
 }
 
 export async function ensureUserAccountDoc(
   uid: string
 ): Promise<{ seededDefaultLedger: boolean }> {
   const path = `users/${uid}`;
-  const userRef = doc(db, 'users', uid);
-
-  let snap;
+  const ref = doc(db, 'users', uid);
   try {
-    snap = await getDoc(userRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-
-  if (snap.exists()) {
-    const data = snap.data();
-    return {
-      seededDefaultLedger: Boolean(data?.seededDefaultLedger),
-    };
-  }
-
-  try {
-    await setDoc(userRef, {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data();
+      return { seededDefaultLedger: Boolean(data?.seededDefaultLedger) };
+    }
+    await setDoc(ref, {
       uid,
       seededDefaultLedger: false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    await waitForServerConfirmation();
+    return { seededDefaultLedger: false };
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    if (isConnectivityOrTransientError(error)) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
-
-  return { seededDefaultLedger: false };
 }
 
-export function subscribeUserTransactions(
+export function subscribeToUserTransactions(
   uid: string,
-  onData: (transactions: Transaction[]) => void,
-  onError: (error: Error) => void
+  onData: (
+    transactions: Transaction[],
+    meta: { fromCache: boolean; hasPendingWrites: boolean }
+  ) => void,
+  onError: (err: unknown) => void
 ): () => void {
-  const path = `users/${uid}/transactions`;
-  const liveQuery = query(
-    collection(db, path),
+  const colPath = `users/${uid}/transactions`;
+  const q = query(
+    collection(db, 'users', uid, 'transactions'),
     where('ownerId', '==', uid),
-    limit(2000)
+    limit(2500)
   );
 
   return onSnapshot(
-    liveQuery,
+    q,
+    { includeMetadataChanges: true },
     (snapshot) => {
-      const items: Transaction[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const tx: Transaction = {
-          id: String(d.id || docSnap.id),
-          timestamp: String(d.timestamp || ''),
-          date: String(d.date || ''),
-          register: sanitizeRegister(d.register),
-          type: sanitizeType(d.type),
-          sourceAccount: String(d.sourceAccount || ''),
-          targetAccount: String(d.targetAccount || ''),
-          amount: Number(d.amount) || 0,
-          description: String(d.description || ''),
-          category: String(d.category || ''),
-          vatStatus: sanitizeVatStatus(d.vatStatus),
-          vatPercentage: Number(d.vatPercentage) || 0,
-          vatAmount: Number(d.vatAmount) || 0,
-          totalPaid: Number(d.totalPaid) || 0,
-          status: d.status === 'reversed' ? 'reversed' : 'posted',
-          journalEntries: Array.isArray(d.journalEntries) ? d.journalEntries : [],
-          createdBy: String(d.createdBy || ''),
-        };
-
-        if (typeof d.supplierName === 'string' && d.supplierName) {
-          tx.supplierName = d.supplierName;
-        }
-        if (typeof d.invoiceNumber === 'string' && d.invoiceNumber) {
-          tx.invoiceNumber = d.invoiceNumber;
-        }
-        if (typeof d.referenceId === 'string' && d.referenceId) {
-          tx.referenceId = d.referenceId;
-        }
-        if (typeof d.isDuplicate === 'boolean') {
-          tx.isDuplicate = d.isDuplicate;
-        }
-        if (typeof d.originalTransactionId === 'string' && d.originalTransactionId) {
-          tx.originalTransactionId = d.originalTransactionId;
-        }
-        if (Array.isArray(d.history)) {
-          tx.history = d.history;
-        }
-        return tx;
+      const txs = snapshot.docs.map((docSnap) =>
+        firestoreDocToTransaction(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          docSnap.metadata.hasPendingWrites
+        )
+      );
+      txs.sort((a, b) => {
+        const d = String(b.date || '').localeCompare(String(a.date || ''));
+        if (d !== 0) return d;
+        return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
       });
-
-      items.sort((a, b) => {
-        const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
-        if (dateCmp !== 0) return dateCmp;
-        const tsCmp = String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
-        if (tsCmp !== 0) return tsCmp;
-        return String(a.id).localeCompare(String(b.id));
+      onData(txs, {
+        fromCache: snapshot.metadata.fromCache,
+        hasPendingWrites: snapshot.metadata.hasPendingWrites,
       });
-
-      onData(items);
     },
     (error) => {
+      if (isConnectivityOrTransientError(error)) {
+        onError(error);
+        return;
+      }
       try {
-        handleFirestoreError(error, OperationType.LIST, path);
+        handleFirestoreError(error, OperationType.LIST, colPath);
       } catch (wrapped) {
-        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        onError(wrapped);
       }
     }
   );
 }
 
+export async function fetchAllUserTransactions(uid: string): Promise<Transaction[]> {
+  const colPath = `users/${uid}/transactions`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'transactions'),
+      where('ownerId', '==', uid),
+      limit(2500)
+    );
+    const snapshot = await getDocs(q);
+    const txs = snapshot.docs.map((docSnap) =>
+      firestoreDocToTransaction(
+        docSnap.id,
+        docSnap.data() as Record<string, unknown>,
+        docSnap.metadata.hasPendingWrites
+      )
+    );
+    txs.sort((a, b) => {
+      const d = String(b.date || '').localeCompare(String(a.date || ''));
+      if (d !== 0) return d;
+      return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
+    });
+    return txs;
+  } catch (error) {
+    if (isConnectivityOrTransientError(error)) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.LIST, colPath);
+  }
+}
+
 export async function createTransactionInFirestore(
   uid: string,
-  tx: Transaction
-): Promise<void> {
-  const { id, payload } = buildCreateTransactionPayload(tx, uid);
-  const path = `users/${uid}/transactions/${id}`;
+  payload: Partial<Transaction>,
+  clientRequestId?: string
+): Promise<Transaction> {
+  await ensureUserAccountDoc(uid);
+  const txId = sanitizeFirestoreId(payload.id || clientRequestId || createClientRequestId('tx'));
+  const path = `users/${uid}/transactions/${txId}`;
+  const docRef = doc(db, 'users', uid, 'transactions', txId);
+
   try {
-    await setDoc(doc(db, 'users', uid, 'transactions', id), payload);
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      return firestoreDocToTransaction(
+        existingSnap.id,
+        existingSnap.data() as Record<string, unknown>,
+        false
+      );
+    }
+
+    const wantsReversed = payload.status === 'reversed';
+    const createDoc = buildCreateDocumentPayload(payload, uid, txId, true);
+    await setDoc(docRef, createDoc);
+
+    if (wantsReversed) {
+      await updateDoc(docRef, {
+        status: 'reversed',
+        history: sanitizeHistoryList([
+          ...(Array.isArray(payload.history) ? payload.history : []),
+          {
+            timestamp: new Date().toISOString(),
+            action: 'reversed',
+            changes: 'Reversed before sync completion',
+          },
+        ]),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await waitForServerConfirmation();
+    return firestoreDocToTransaction(txId, {
+      ...createDoc,
+      status: wantsReversed ? 'reversed' : 'posted',
+    });
   } catch (error) {
+    if (isConnectivityOrTransientError(error)) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
 export async function updateTransactionInFirestore(
   uid: string,
-  existingTx: Transaction,
-  updatedData: Partial<Transaction>
-): Promise<void> {
-  const id = sanitizeId(existingTx.id);
-  const path = `users/${uid}/transactions/${id}`;
-
-  const nextType = sanitizeType(updatedData.type ?? existingTx.type);
-  const nextRegister = sanitizeRegister(updatedData.register ?? existingTx.register);
-  const nextSource = clampString(
-    updatedData.sourceAccount ?? existingTx.sourceAccount,
-    MAX_ACCOUNT_LEN,
-    existingTx.sourceAccount || 'Cash Register'
-  );
-  const nextTarget = clampString(
-    updatedData.targetAccount ?? existingTx.targetAccount,
-    MAX_ACCOUNT_LEN,
-    existingTx.targetAccount || 'Cash Register'
-  );
-  const nextAmount = clampNumber(
-    updatedData.amount !== undefined ? updatedData.amount : existingTx.amount,
-    -MAX_AMOUNT,
-    MAX_AMOUNT,
-    existingTx.amount
-  );
-
-  const nextHistory = sanitizeHistory([
-    ...(existingTx.history || []),
-    {
-      timestamp: new Date().toISOString(),
-      action: 'EDITED',
-      changes: 'Transaction fields updated',
-    },
-  ]);
-
-  const updatePayload: Record<string, unknown> = {
-    date: sanitizeDateStr(updatedData.date ?? existingTx.date),
-    register: nextRegister,
-    type: nextType,
-    sourceAccount: nextSource,
-    targetAccount: nextTarget,
-    amount: nextAmount,
-    description: clampString(
-      updatedData.description ?? existingTx.description,
-      MAX_DESC_LEN,
-      existingTx.description || 'Cashbook Entry'
-    ),
-    category: clampString(
-      updatedData.category ?? existingTx.category,
-      MAX_CATEGORY_LEN,
-      existingTx.category || 'General'
-    ),
-    vatStatus: sanitizeVatStatus(updatedData.vatStatus ?? existingTx.vatStatus),
-    vatPercentage: clampNumber(
-      updatedData.vatPercentage ?? existingTx.vatPercentage,
-      0,
-      100,
-      0
-    ),
-    vatAmount: clampNumber(updatedData.vatAmount ?? existingTx.vatAmount, 0, MAX_AMOUNT, 0),
-    totalPaid: clampNumber(
-      updatedData.totalPaid ?? nextAmount,
-      -MAX_AMOUNT,
-      MAX_AMOUNT,
-      nextAmount
-    ),
-    journalEntries: sanitizeJournalEntries(
-      undefined,
-      nextType,
-      nextSource,
-      nextTarget,
-      nextAmount
-    ),
-    updatedAt: serverTimestamp(),
-  };
-
-  if (nextHistory) {
-    updatePayload.history = nextHistory;
-  }
-
-  const nextSupplier = updatedData.supplierName ?? existingTx.supplierName;
-  if (typeof nextSupplier === 'string' && nextSupplier.trim()) {
-    updatePayload.supplierName = nextSupplier.trim().slice(0, MAX_SUPPLIER_LEN);
-  }
-  const nextInvoice = updatedData.invoiceNumber ?? existingTx.invoiceNumber;
-  if (typeof nextInvoice === 'string' && nextInvoice.trim()) {
-    updatePayload.invoiceNumber = nextInvoice.trim().slice(0, MAX_REF_LEN);
-  }
-  const nextRef = updatedData.referenceId ?? existingTx.referenceId;
-  if (typeof nextRef === 'string' && nextRef.trim()) {
-    updatePayload.referenceId = nextRef.trim().slice(0, MAX_REF_LEN);
-  }
+  id: string,
+  patch: Partial<Transaction>
+): Promise<Transaction> {
+  await ensureUserAccountDoc(uid);
+  const txId = sanitizeFirestoreId(id);
+  const path = `users/${uid}/transactions/${txId}`;
+  const docRef = doc(db, 'users', uid, 'transactions', txId);
 
   try {
-    await updateDoc(doc(db, 'users', uid, 'transactions', id), updatePayload);
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
+      throw new ConflictError({
+        error: 'This entry was deleted on another browser or device.',
+        code: 'ENTRY_DELETED',
+        deletedId: txId,
+        serverTransaction: null,
+      });
+    }
+
+    const existing = firestoreDocToTransaction(
+      snap.id,
+      snap.data() as Record<string, unknown>,
+      false
+    );
+    if (existing.status === 'reversed') {
+      throw new ConflictError({
+        error: 'This entry was already reversed and is locked for audit safety.',
+        code: 'VERSION_CONFLICT',
+        serverTransaction: existing,
+      });
+    }
+
+    const updatePatch = buildUpdateDocumentPatch(existing, patch, 'edited');
+    await updateDoc(docRef, updatePatch);
+    await waitForServerConfirmation();
+    return {
+      ...existing,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'synced',
+    };
   } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    const msg = error instanceof Error ? error.message : String(error);
-    if (code === 'not-found' || msg.includes('No document to update')) {
-      try {
-        const mergedTx: Transaction = {
-          ...existingTx,
-          ...updatedData,
-          id,
-          date: sanitizeDateStr(updatedData.date ?? existingTx.date),
-          register: nextRegister,
-          type: nextType,
-          sourceAccount: nextSource,
-          targetAccount: nextTarget,
-          amount: nextAmount,
-          description: clampString(
-            updatedData.description ?? existingTx.description,
-            MAX_DESC_LEN,
-            existingTx.description || 'Cashbook Entry'
-          ),
-          category: clampString(
-            updatedData.category ?? existingTx.category,
-            MAX_CATEGORY_LEN,
-            existingTx.category || 'General'
-          ),
-          status: 'posted',
-          history: nextHistory,
-        };
-        const { payload } = buildCreateTransactionPayload(mergedTx, uid);
-        await setDoc(doc(db, 'users', uid, 'transactions', id), payload);
-        return;
-      } catch (fallbackError) {
-        handleFirestoreError(fallbackError, OperationType.CREATE, path);
-      }
+    if (error instanceof ConflictError || isConnectivityOrTransientError(error)) {
+      throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -456,260 +767,325 @@ export async function updateTransactionInFirestore(
 
 export async function reverseTransactionInFirestore(
   uid: string,
-  existingTx: Transaction
-): Promise<void> {
-  const id = sanitizeId(existingTx.id);
-  const path = `users/${uid}/transactions/${id}`;
-
-  const nextHistory = sanitizeHistory([
-    ...(existingTx.history || []),
-    {
-      timestamp: new Date().toISOString(),
-      action: 'REVERSED',
-      changes: 'Transaction reversed for audit correctness',
-    },
-  ]);
-
-  const reversePayload: Record<string, unknown> = {
-    status: 'reversed',
-    updatedAt: serverTimestamp(),
-  };
-  if (nextHistory) {
-    reversePayload.history = nextHistory;
-  }
+  id: string
+): Promise<Transaction> {
+  await ensureUserAccountDoc(uid);
+  const txId = sanitizeFirestoreId(id);
+  const path = `users/${uid}/transactions/${txId}`;
+  const docRef = doc(db, 'users', uid, 'transactions', txId);
 
   try {
-    await updateDoc(doc(db, 'users', uid, 'transactions', id), reversePayload);
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
+      throw new ConflictError({
+        error: 'This entry was deleted on another device before your reversal.',
+        code: 'ENTRY_DELETED',
+        deletedId: txId,
+        serverTransaction: null,
+      });
+    }
+
+    const existing = firestoreDocToTransaction(
+      snap.id,
+      snap.data() as Record<string, unknown>,
+      false
+    );
+    if (existing.status === 'reversed') {
+      return existing;
+    }
+
+    const nextHistory = [
+      ...sanitizeHistoryList(existing.history),
+      {
+        timestamp: new Date().toISOString().slice(0, 64),
+        action: 'reversed',
+        changes: sanitizeStr(
+          `Marked reversed (AED ${existing.amount.toFixed(2)})`,
+          300,
+          'Reversed'
+        ),
+      },
+    ].slice(-30);
+
+    await updateDoc(docRef, {
+      status: 'reversed',
+      history: nextHistory,
+      updatedAt: serverTimestamp(),
+    });
+    await waitForServerConfirmation();
+
+    return {
+      ...existing,
+      status: 'reversed',
+      history: nextHistory,
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'synced',
+    };
   } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    const msg = error instanceof Error ? error.message : String(error);
-    if (code === 'not-found' || msg.includes('No document to update')) {
-      try {
-        const { payload } = buildCreateTransactionPayload(
-          { ...existingTx, id, status: 'posted' },
-          uid
-        );
-        await setDoc(doc(db, 'users', uid, 'transactions', id), payload);
-        await updateDoc(doc(db, 'users', uid, 'transactions', id), reversePayload);
-        return;
-      } catch (fallbackError) {
-        handleFirestoreError(fallbackError, OperationType.WRITE, path);
-      }
+    if (error instanceof ConflictError || isConnectivityOrTransientError(error)) {
+      throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
-export async function deleteTransactionInFirestore(
-  uid: string,
-  txId: string
-): Promise<void> {
-  const id = sanitizeId(txId);
-  const path = `users/${uid}/transactions/${id}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'transactions', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function batchDeleteTransactionsInFirestore(
-  uid: string,
-  txIds: string[]
-): Promise<void> {
-  if (txIds.length === 0) return;
-  const path = `users/${uid}/transactions`;
-  const CHUNK_SIZE = 400;
+export async function deleteTransactionInFirestore(uid: string, id: string): Promise<void> {
+  await ensureUserAccountDoc(uid);
+  const txId = sanitizeFirestoreId(id);
+  const path = `users/${uid}/transactions/${txId}`;
+  const docRef = doc(db, 'users', uid, 'transactions', txId);
 
   try {
-    for (let i = 0; i < txIds.length; i += CHUNK_SIZE) {
-      const chunk = txIds.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-      for (const rawId of chunk) {
-        const id = sanitizeId(rawId);
-        batch.delete(doc(db, 'users', uid, 'transactions', id));
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function batchSaveTransactionsToFirestore(
-  uid: string,
-  txs: Transaction[],
-  markSeededSentinel = false
-): Promise<void> {
-  const path = `users/${uid}/transactions`;
-  const CHUNK_SIZE = 350;
-
-  try {
-    if (txs.length === 0) {
-      if (markSeededSentinel) {
-        await updateDoc(doc(db, 'users', uid), {
-          seededDefaultLedger: true,
-          updatedAt: serverTimestamp(),
-        });
-      }
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
       return;
     }
-
-    for (let i = 0; i < txs.length; i += CHUNK_SIZE) {
-      const chunk = txs.slice(i, i + CHUNK_SIZE);
-      const isLastChunk = i + CHUNK_SIZE >= txs.length;
-      const batch = writeBatch(db);
-
-      for (const tx of chunk) {
-        const { id, payload } = buildCreateTransactionPayload(tx, uid);
-        batch.set(doc(db, 'users', uid, 'transactions', id), payload);
-      }
-
-      if (isLastChunk && markSeededSentinel) {
-        batch.update(doc(db, 'users', uid), {
-          seededDefaultLedger: true,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
-    }
+    await deleteDoc(docRef);
+    await waitForServerConfirmation();
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    if (isConnectivityOrTransientError(error)) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export interface ReconciliationBatchOperations {
-  toAdd: Transaction[];
-  toUpdate: { existingTx: Transaction; updatedData: Partial<Transaction> }[];
-  toDeleteIds: string[];
+export async function batchCreateTransactionsInFirestore(
+  uid: string,
+  items: Partial<Transaction>[],
+  options: { markSeededFlag?: boolean } = {}
+): Promise<number> {
+  const { seededDefaultLedger } = await ensureUserAccountDoc(uid);
+  const existingRows = await fetchAllUserTransactions(uid);
+  const existingIds = new Set(existingRows.map((t) => t.id));
+
+  const toCreate: { txId: string; docData: Record<string, unknown>; reverseAfter: boolean }[] = [];
+  const seenInBatch = new Set<string>();
+
+  for (let i = 0; i < items.length; i += 1) {
+    const raw = items[i];
+    const txId = sanitizeFirestoreId(raw.id || createClientRequestId(`tx_${i}`));
+    if (existingIds.has(txId) || seenInBatch.has(txId)) continue;
+    seenInBatch.add(txId);
+    const wantsReversed = raw.status === 'reversed';
+    const docData = buildCreateDocumentPayload(raw, uid, txId, true);
+    toCreate.push({ txId, docData, reverseAfter: wantsReversed });
+  }
+
+  for (let i = 0; i < toCreate.length; i += WRITE_BATCH_CHUNK_SIZE) {
+    const chunk = toCreate.slice(i, i + WRITE_BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const ref = doc(db, 'users', uid, 'transactions', item.txId);
+      batch.set(ref, item.docData);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (isConnectivityOrTransientError(error)) throw error;
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/transactions`);
+    }
+  }
+
+  const toReverse = toCreate.filter((item) => item.reverseAfter);
+  for (let i = 0; i < toReverse.length; i += WRITE_BATCH_CHUNK_SIZE) {
+    const chunk = toReverse.slice(i, i + WRITE_BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const ref = doc(db, 'users', uid, 'transactions', item.txId);
+      batch.update(ref, {
+        status: 'reversed',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (isConnectivityOrTransientError(error)) throw error;
+      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/transactions`);
+    }
+  }
+
+  if (options.markSeededFlag && !seededDefaultLedger) {
+    const userRef = doc(db, 'users', uid);
+    try {
+      await updateDoc(userRef, {
+        seededDefaultLedger: true,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (!isConnectivityOrTransientError(error)) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+      }
+    }
+  }
+
+  if (toCreate.length > 0 || options.markSeededFlag) {
+    await waitForServerConfirmation();
+  }
+
+  return toCreate.length;
 }
 
-export async function batchApplyReconciliationToFirestore(
+export async function clearRegisterInFirestore(
   uid: string,
-  ops: ReconciliationBatchOperations
-): Promise<void> {
-  const path = `users/${uid}/transactions`;
-  const CHUNK_SIZE = 350;
+  targetRegister: 'ticket_counter' | 'supermarket' | 'all'
+): Promise<number> {
+  await ensureUserAccountDoc(uid);
+  const allRows = await fetchAllUserTransactions(uid);
+  const targets =
+    targetRegister === 'all'
+      ? allRows
+      : allRows.filter((tx) => tx.register === targetRegister);
 
-  type QueuedOp =
-    | { kind: 'add'; tx: Transaction }
-    | { kind: 'update'; existingTx: Transaction; updatedData: Partial<Transaction> }
+  for (let i = 0; i < targets.length; i += WRITE_BATCH_CHUNK_SIZE) {
+    const chunk = targets.slice(i, i + WRITE_BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const tx of chunk) {
+      batch.delete(doc(db, 'users', uid, 'transactions', sanitizeFirestoreId(tx.id)));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (isConnectivityOrTransientError(error)) throw error;
+      handleFirestoreError(error, OperationType.DELETE, `users/${uid}/transactions`);
+    }
+  }
+
+  if (targets.length > 0) {
+    await waitForServerConfirmation();
+  }
+  return targets.length;
+}
+
+export async function applyReconciliationInFirestore(
+  uid: string,
+  payload: {
+    toAdd: Partial<Transaction>[];
+    toUpdate: { id: string; updatedData: Partial<Transaction> }[];
+    toDeleteIds: string[];
+  }
+): Promise<void> {
+  await ensureUserAccountDoc(uid);
+  const existingRows = await fetchAllUserTransactions(uid);
+  const existingMap = new Map(existingRows.map((tx) => [tx.id, tx]));
+
+  type BatchOp =
+    | { kind: 'set'; id: string; data: Record<string, unknown> }
+    | { kind: 'update'; id: string; data: Record<string, unknown> }
     | { kind: 'delete'; id: string };
 
-  const queue: QueuedOp[] = [
-    ...ops.toAdd.map((tx): QueuedOp => ({ kind: 'add', tx })),
-    ...ops.toUpdate.map((u): QueuedOp => ({ kind: 'update', ...u })),
-    ...ops.toDeleteIds.map((id): QueuedOp => ({ kind: 'delete', id })),
-  ];
+  const ops: BatchOp[] = [];
 
-  if (queue.length === 0) return;
-
-  try {
-    for (let i = 0; i < queue.length; i += CHUNK_SIZE) {
-      const chunk = queue.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-
-      for (const item of chunk) {
-        if (item.kind === 'add') {
-          const { id, payload } = buildCreateTransactionPayload(item.tx, uid);
-          batch.set(doc(db, 'users', uid, 'transactions', id), payload);
-        } else if (item.kind === 'update') {
-          const id = sanitizeId(item.existingTx.id);
-          const nextType = sanitizeType(item.updatedData.type ?? item.existingTx.type);
-          const nextRegister = sanitizeRegister(
-            item.updatedData.register ?? item.existingTx.register
-          );
-          const nextSource = clampString(
-            item.updatedData.sourceAccount ?? item.existingTx.sourceAccount,
-            MAX_ACCOUNT_LEN,
-            item.existingTx.sourceAccount || 'Cash Register'
-          );
-          const nextTarget = clampString(
-            item.updatedData.targetAccount ?? item.existingTx.targetAccount,
-            MAX_ACCOUNT_LEN,
-            item.existingTx.targetAccount || 'Cash Register'
-          );
-          const nextAmount = clampNumber(
-            item.updatedData.amount !== undefined
-              ? item.updatedData.amount
-              : item.existingTx.amount,
-            -MAX_AMOUNT,
-            MAX_AMOUNT,
-            item.existingTx.amount
-          );
-
-          const nextHistory = sanitizeHistory([
-            ...(item.existingTx.history || []),
-            {
-              timestamp: new Date().toISOString(),
-              action: 'RECONCILED',
-              changes: 'Approved update from Excel reconciliation',
-            },
-          ]);
-
-          const updatePayload: Record<string, unknown> = {
-            date: sanitizeDateStr(item.updatedData.date ?? item.existingTx.date),
-            register: nextRegister,
-            type: nextType,
-            sourceAccount: nextSource,
-            targetAccount: nextTarget,
-            amount: nextAmount,
-            description: clampString(
-              item.updatedData.description ?? item.existingTx.description,
-              MAX_DESC_LEN,
-              item.existingTx.description || 'Cashbook Entry'
-            ),
-            category: clampString(
-              item.updatedData.category ?? item.existingTx.category,
-              MAX_CATEGORY_LEN,
-              item.existingTx.category || 'General'
-            ),
-            vatStatus: sanitizeVatStatus(
-              item.updatedData.vatStatus ?? item.existingTx.vatStatus
-            ),
-            vatPercentage: clampNumber(
-              item.updatedData.vatPercentage ?? item.existingTx.vatPercentage,
-              0,
-              100,
-              0
-            ),
-            vatAmount: clampNumber(
-              item.updatedData.vatAmount ?? item.existingTx.vatAmount,
-              0,
-              MAX_AMOUNT,
-              0
-            ),
-            totalPaid: clampNumber(
-              item.updatedData.totalPaid ?? nextAmount,
-              -MAX_AMOUNT,
-              MAX_AMOUNT,
-              nextAmount
-            ),
-            journalEntries: sanitizeJournalEntries(
-              undefined,
-              nextType,
-              nextSource,
-              nextTarget,
-              nextAmount
-            ),
-            updatedAt: serverTimestamp(),
-          };
-          if (nextHistory) {
-            updatePayload.history = nextHistory;
-          }
-
-          batch.update(doc(db, 'users', uid, 'transactions', id), updatePayload);
-        } else {
-          const id = sanitizeId(item.id);
-          batch.delete(doc(db, 'users', uid, 'transactions', id));
-        }
-      }
-
-      await batch.commit();
+  for (let i = 0; i < payload.toAdd.length; i += 1) {
+    const raw = payload.toAdd[i];
+    const txId = sanitizeFirestoreId(raw.id || createClientRequestId(`rec_add_${i}`));
+    if (!existingMap.has(txId)) {
+      ops.push({
+        kind: 'set',
+        id: txId,
+        data: buildCreateDocumentPayload(raw, uid, txId, true),
+      });
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  for (const upd of payload.toUpdate) {
+    const txId = sanitizeFirestoreId(upd.id);
+    const current = existingMap.get(txId);
+    if (!current || current.status === 'reversed') continue;
+    ops.push({
+      kind: 'update',
+      id: txId,
+      data: buildUpdateDocumentPatch(current, upd.updatedData, 'excel_reconcile'),
+    });
+  }
+
+  for (const delId of payload.toDeleteIds) {
+    const txId = sanitizeFirestoreId(delId);
+    if (existingMap.has(txId)) {
+      ops.push({ kind: 'delete', id: txId });
+    }
+  }
+
+  for (let i = 0; i < ops.length; i += WRITE_BATCH_CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + WRITE_BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      const ref = doc(db, 'users', uid, 'transactions', op.id);
+      if (op.kind === 'set') batch.set(ref, op.data);
+      else if (op.kind === 'update') batch.update(ref, op.data);
+      else batch.delete(ref);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (isConnectivityOrTransientError(error)) throw error;
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/transactions`);
+    }
+  }
+
+  if (ops.length > 0) {
+    await waitForServerConfirmation();
   }
 }
 
+function buildTxSignature(tx: Partial<Transaction>): string {
+  const amt = Math.round((Number(tx.amount) || 0) * 100);
+  const desc = String(tx.description || '').trim().toLowerCase();
+  const date = normalizeDateStr(tx.date);
+  const reg = String(tx.register || 'supermarket');
+  const type = String(tx.type || 'expense');
+  return `${date}|${reg}|${type}|${amt}|${desc}`;
+}
+
+export async function importLegacyTransactionsToFirestore(
+  uid: string,
+  legacyTransactions: Partial<Transaction>[]
+): Promise<LegacyImportResult> {
+  await ensureUserAccountDoc(uid);
+  const existingRows = await fetchAllUserTransactions(uid);
+  const existingIds = new Set(existingRows.map((t) => t.id));
+  const existingRefs = new Set(
+    existingRows.map((t) => t.referenceId).filter((r): r is string => Boolean(r))
+  );
+  const existingSigs = new Set(existingRows.map((t) => buildTxSignature(t)));
+
+  const uniqueToInsert: Partial<Transaction>[] = [];
+  let skippedDuplicateCount = 0;
+
+  for (let i = 0; i < legacyTransactions.length; i += 1) {
+    const raw = legacyTransactions[i];
+    const txId = sanitizeFirestoreId(raw.id || `legacy_${i}_${Date.now()}`);
+    const refId = raw.referenceId ? String(raw.referenceId).trim() : '';
+    const sig = buildTxSignature(raw);
+
+    if (
+      existingIds.has(txId) ||
+      (refId && existingRefs.has(refId)) ||
+      existingSigs.has(sig)
+    ) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+
+    existingIds.add(txId);
+    if (refId) existingRefs.add(refId);
+    existingSigs.add(sig);
+    uniqueToInsert.push({ ...raw, id: txId });
+  }
+
+  const insertedCount = await batchCreateTransactionsInFirestore(uid, uniqueToInsert);
+  const updatedRows = await fetchAllUserTransactions(uid);
+  const balances = calculateBalances(updatedRows);
+
+  return {
+    insertedCount,
+    skippedDuplicateCount,
+    totalSubmittedCount: legacyTransactions.length,
+    dbTotalCount: updatedRows.length,
+    verifiedNetReceiptsAed: balances.totalCounterCollections,
+    verifiedNetPaymentsAed: balances.totalExpenses + balances.bankPaymentsTotal,
+    verifiedCombinedCashAed: balances.combinedCash,
+    alreadyCompletedEarlier: insertedCount === 0 && skippedDuplicateCount > 0,
+  };
+}

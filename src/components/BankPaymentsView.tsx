@@ -29,7 +29,8 @@ import {
   findExistingDuplicateIds,
   generateJournalEntries,
 } from '../utils/accountingEngine';
-import { sanitizeId } from '../services/firestoreLedger';
+import { createClientRequestId } from '../services/firestoreLedger';
+import { readOfflineQueue } from '../services/offlineQueue';
 import {
   BANK_PAYMENT_CATEGORIES,
   BankImageRowInput,
@@ -40,9 +41,13 @@ import {
 } from '../utils/bankPaymentParser';
 import { exportBankPaymentsToExcel } from '../utils/bankPaymentExcelExport';
 
+function sanitizeId(raw: string): string {
+  return String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
 interface BankPaymentsViewProps {
   transactions: Transaction[];
-  onSaveBankPaymentBatch: (entries: Transaction[]) => Promise<void> | void;
+  onSaveBankPaymentBatch: (entries: Transaction[], batchRequestId?: string) => Promise<void> | void;
   onOpenEditModal: (tx: Transaction) => void;
   onReverseTransaction: (id: string) => void;
   onDeleteTransaction: (id: string) => void;
@@ -78,6 +83,8 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
   const [isParsingExcel, setIsParsingExcel] = useState(false);
   const [isSavingBatch, setIsSavingBatch] = useState(false);
   const [saveSuccessNote, setSaveSuccessNote] = useState<string | null>(null);
+  const stagedBatchReqIdRef = useRef<string>(createClientRequestId('bp_batch'));
+  const manualReqIdRef = useRef<string>(createClientRequestId('bp_man'));
 
   // Manual Entry Toggle & Fields
   const [showManualForm, setShowManualForm] = useState(false);
@@ -246,7 +253,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
 
       const response = await fetch('/api/extract-bank-payments', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'CashLedger',
+        },
         body: JSON.stringify({
           imageBase64: dataUrl,
           mimeType: file.type || 'image/png',
@@ -279,6 +290,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
       }
 
       const staged = stageImageExtractedRows(rawRows, detectedBank, allBankPayments);
+      stagedBatchReqIdRef.current = createClientRequestId('bp_batch');
       setStagedRows((prev) => [...prev, ...staged]);
       setUploadBannerNote(
         payload.summaryNote
@@ -316,6 +328,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         return;
       }
 
+      stagedBatchReqIdRef.current = createClientRequestId('bp_batch');
       setStagedRows((prev) => [...prev, ...rows]);
       setUploadBannerNote(
         `Parsed ${rows.length} bank payment row(s) from "${file.name}"${
@@ -387,7 +400,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         };
       });
 
-      await onSaveBankPaymentBatch(newTxs);
+      await onSaveBankPaymentBatch(newTxs, stagedBatchReqIdRef.current);
+      const isQueuedOffline =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        readOfflineQueue().some((op) => op.kind === 'batch_create' && op.batchRequestId === stagedBatchReqIdRef.current);
+      stagedBatchReqIdRef.current = createClientRequestId('bp_batch');
 
       const savedIds = new Set(selectedStagedRows.map((r) => r.tempId));
       setStagedRows((prev) => prev.filter((r) => !savedIds.has(r.tempId)));
@@ -396,9 +413,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         setUploadBannerNote(null);
       }
       setSaveSuccessNote(
-        `Saved ${newTxs.length} bank payment entr${newTxs.length === 1 ? 'y' : 'ies'} (AED ${newTxs
-          .reduce((s, t) => s + t.amount, 0)
-          .toLocaleString(undefined, { minimumFractionDigits: 2 })}) to the Bank Payments Ledger.`
+        isQueuedOffline
+          ? `Queued ${newTxs.length} bank payment entr${newTxs.length === 1 ? 'y' : 'ies'} as Pending Sync. They will save automatically once connected.`
+          : `Saved Successfully: ${newTxs.length} bank payment entr${newTxs.length === 1 ? 'y' : 'ies'} (AED ${newTxs
+              .reduce((s, t) => s + t.amount, 0)
+              .toLocaleString(undefined, { minimumFractionDigits: 2 })}) stored in Firebase Firestore.`
       );
     } catch (err) {
       setUploadError(
@@ -450,7 +469,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         createdBy: 'Manual Bank Entry',
       };
 
-      await onSaveBankPaymentBatch([tx]);
+      await onSaveBankPaymentBatch([tx], manualReqIdRef.current);
+      const isQueuedOffline =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        readOfflineQueue().some((op) => op.kind === 'batch_create' && op.batchRequestId === manualReqIdRef.current);
+      manualReqIdRef.current = createClientRequestId('bp_man');
       setMPayee('');
       setMRef('');
       setMDescription('');
@@ -458,7 +481,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
       setMAmount('');
       setAllowManualDuplicate(false);
       setShowManualForm(false);
-      setSaveSuccessNote(`Saved bank payment of AED ${amt.toFixed(2)} to ${cat}.`);
+      setSaveSuccessNote(
+        isQueuedOffline
+          ? `Bank payment of AED ${amt.toFixed(2)} queued offline (Pending Sync).`
+          : `Saved Successfully: AED ${amt.toFixed(2)} bank payment to ${cat}.`
+      );
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Unable to save manual bank payment.');
     } finally {
@@ -1338,6 +1365,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
                             reversed
                           </span>
                         )}
+                        {tx.syncStatus === 'pending' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                            Pending Sync
+                          </span>
+                        )}
                       </div>
                       <div className={`font-bold text-sm text-slate-900 break-words ${tx.status === 'reversed' ? 'line-through' : ''}`}>
                         {tx.description}
@@ -1440,6 +1472,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
                           {isDupRow && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-sans font-bold">
                               Dup
+                            </span>
+                          )}
+                          {tx.syncStatus === 'pending' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-sans font-bold">
+                              Pending Sync
                             </span>
                           )}
                         </div>

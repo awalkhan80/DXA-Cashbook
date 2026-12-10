@@ -217,6 +217,11 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                           reversed
                         </span>
                       )}
+                      {tx.syncStatus === 'pending' && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                          Pending Sync
+                        </span>
+                      )}
                     </div>
                     <h3 className={`font-semibold text-sm text-slate-900 break-words ${tx.status === 'reversed' ? 'line-through' : ''}`}>
                       {tx.description}
@@ -349,11 +354,18 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                       AED {(tx.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </td>
                     <td className="py-3 px-4 text-center">
-                      <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                        tx.status === 'posted' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
-                      }`}>
-                        {tx.status}
-                      </span>
+                      <div className="inline-flex flex-col items-center gap-1">
+                        <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                          tx.status === 'posted' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                        }`}>
+                          {tx.status}
+                        </span>
+                        {tx.syncStatus === 'pending' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 whitespace-nowrap">
+                            Pending Sync
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-center whitespace-nowrap">
                       <div className="inline-flex items-center space-x-1.5">

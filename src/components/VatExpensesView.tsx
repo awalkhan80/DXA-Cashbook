@@ -1,11 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Transaction } from '../types/accounting';
 import { findDuplicateMatches } from '../utils/accountingEngine';
-import { ReceiptText, PlusCircle, Building, FileText, AlertTriangle } from 'lucide-react';
+import { createClientRequestId } from '../services/firestoreLedger';
+import { ReceiptText, AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 
 interface VatExpensesViewProps {
   transactions: Transaction[];
-  onAddTransaction: (tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>) => void;
+  onAddTransaction: (
+    tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
+    clientRequestId: string
+  ) => Promise<void>;
 }
 
 export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, onAddTransaction }) => {
@@ -19,6 +23,11 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
   const [description, setDescription] = useState('');
   const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [dupError, setDupError] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const clientRequestIdRef = useRef<string>(createClientRequestId('exp'));
+  const submitLockRef = useRef<boolean>(false);
 
   const duplicateMatches = useMemo(() => {
     const amt = Number(amount) || 0;
@@ -40,8 +49,8 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
 
   const dupList = [...duplicateMatches.exact, ...duplicateMatches.possible];
 
-  const handleExpenseSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitExpense = async () => {
+    if (submitLockRef.current) return;
     if (!amount || Number(amount) <= 0) return;
 
     if (dupList.length > 0 && !allowDuplicate) {
@@ -49,32 +58,51 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
       return;
     }
 
-    onAddTransaction({
-      date,
-      register,
-      type: 'expense',
-      sourceAccount: register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash',
-      targetAccount: category,
-      amount: Number(amount),
-      description: description || `Expense to ${supplierName || category}`,
-      category,
-      vatStatus: 'no_vat',
-      vatPercentage: 0,
-      vatAmount: 0,
-      totalPaid: Number(amount),
-      supplierName,
-      invoiceNumber,
-      referenceId: receiptReference,
-      createdBy: 'User'
-    });
+    submitLockRef.current = true;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      await onAddTransaction(
+        {
+          date,
+          register,
+          type: 'expense',
+          sourceAccount: register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash',
+          targetAccount: category,
+          amount: Number(amount),
+          description: description || `Expense to ${supplierName || category}`,
+          category,
+          vatStatus: 'no_vat',
+          vatPercentage: 0,
+          vatAmount: 0,
+          totalPaid: Number(amount),
+          supplierName,
+          invoiceNumber,
+          referenceId: receiptReference,
+          createdBy: 'User',
+        },
+        clientRequestIdRef.current
+      );
 
-    setAmount('');
-    setSupplierName('');
-    setInvoiceNumber('');
-    setReceiptReference('');
-    setDescription('');
-    setAllowDuplicate(false);
-    setDupError('');
+      clientRequestIdRef.current = createClientRequestId('exp');
+      setAmount('');
+      setSupplierName('');
+      setInvoiceNumber('');
+      setReceiptReference('');
+      setDescription('');
+      setAllowDuplicate(false);
+      setDupError('');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save expense to database.');
+    } finally {
+      submitLockRef.current = false;
+      setIsSaving(false);
+    }
+  };
+
+  const handleExpenseSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitExpense();
   };
 
   const expenseTxs = transactions.filter(t => t.type === 'expense');
@@ -102,7 +130,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
               <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Cash Register</label>
               <select
                 value={register}
-                onChange={(e) => setRegister(e.target.value as any)}
+                onChange={(e) => setRegister(e.target.value as 'ticket_counter' | 'supermarket')}
                 className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
               >
                 <option value="ticket_counter">Ticket Counter Cash</option>
@@ -141,7 +169,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
                 step="0.01"
                 placeholder="0.00"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => { setAmount(e.target.value); setSaveError(null); }}
                 required
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
               />
@@ -186,7 +214,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
               <input
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => { setDate(e.target.value); setSaveError(null); }}
                 required
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
               />
@@ -198,7 +226,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
                 type="text"
                 placeholder="Expense particulars..."
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => { setDescription(e.target.value); setSaveError(null); }}
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -234,11 +262,26 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
               </div>
             )}
 
+            {saveError && (
+              <div className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl p-3 text-xs space-y-2">
+                <div className="font-bold">{saveError}</div>
+                <button
+                  type="button"
+                  onClick={() => void submitExpense()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Retry Save
+                </button>
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-sm transition shadow-md shadow-rose-900/20"
+              disabled={isSaving}
+              className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-md shadow-rose-900/20 inline-flex items-center justify-center gap-2"
             >
-              Post Expense Entry
+              {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+              {isSaving ? 'Saving...' : 'Post Expense Entry'}
             </button>
           </form>
         </div>

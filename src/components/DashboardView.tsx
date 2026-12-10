@@ -158,7 +158,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ transactions, setA
                               : 'Supermarket'}
                         </span>
                       </td>
-                      <td className="py-3 text-slate-900 font-medium">{tx.description}</td>
+                      <td className="py-3 text-slate-900 font-medium">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span>{tx.description}</span>
+                          {tx.syncStatus === 'pending' && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 whitespace-nowrap">
+                              Pending Sync
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-3 text-slate-500 capitalize text-xs">{tx.type.replace('_', ' ')}</td>
                       <td className={`py-3 text-right font-semibold ${
                         tx.type === 'expense' || tx.type === 'shortage' || tx.type === 'transfer' ? 'text-rose-600' : 'text-emerald-600'

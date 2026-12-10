@@ -1,17 +1,27 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Transaction, TransactionType } from '../types/accounting';
 import { calculateBalances, findDuplicateMatches } from '../utils/accountingEngine';
-import { PlusCircle, AlertTriangle, Edit3, Trash2, X } from 'lucide-react';
+import { createClientRequestId } from '../services/firestoreLedger';
+import { PlusCircle, AlertTriangle, Edit3, Trash2, X, Loader2, RefreshCw } from 'lucide-react';
 
 interface AddTransactionModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onAddTransaction: (tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>) => void;
-  onUpdateTransaction?: (id: string, updated: Partial<Transaction>) => void;
-  onDeleteTransaction?: (id: string) => void;
+  onAddTransaction: (
+    tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
+    clientRequestId: string
+  ) => Promise<void>;
+  onUpdateTransaction?: (
+    id: string,
+    expectedVersion: number,
+    updated: Partial<Transaction>
+  ) => Promise<void>;
+  onDeleteTransaction?: (id: string, expectedVersion?: number) => Promise<void>;
   transactions: Transaction[];
   editingTransaction?: Transaction | null;
 }
+
+const DRAFT_STORAGE_KEY = 'cashledger_add_tx_draft_v1';
 
 const CATEGORY_OPTIONS_BY_TYPE: Record<TransactionType, string[]> = {
   expense: [
@@ -37,7 +47,6 @@ const CATEGORY_OPTIONS_BY_TYPE: Record<TransactionType, string[]> = {
     'Supermarket Petty Cash',
     'Ticket Counter Minus Balance',
     'General Expenses',
-
   ],
   receipt: [
     'Buggy Rent Revenue',
@@ -92,7 +101,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   onUpdateTransaction,
   onDeleteTransaction,
   transactions,
-  editingTransaction
+  editingTransaction,
 }) => {
   const [register, setRegister] = useState<'ticket_counter' | 'supermarket' | 'bank_payment'>('ticket_counter');
   const [type, setType] = useState<TransactionType>('expense');
@@ -104,14 +113,32 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [allowNegative, setAllowNegative] = useState(false);
   const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [validationError, setValidationError] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const clientRequestIdRef = useRef<string>(createClientRequestId('tx'));
+  const initializedKeyRef = useRef<string | null>(null);
+  const submitLockRef = useRef<boolean>(false);
+
+  // Initialize ONLY when modal opens or the target edit transaction ID changes (never clobbering active typing on 5s refresh!)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initializedKeyRef.current = null;
+      return;
+    }
+
+    const nextInitKey = editingTransaction ? `edit:${editingTransaction.id}` : 'add';
+    if (initializedKeyRef.current === nextInitKey) {
+      return;
+    }
+    initializedKeyRef.current = nextInitKey;
 
     setValidationError('');
+    setSaveError(null);
     setConfirmDelete(false);
     setAllowDuplicate(false);
+    clientRequestIdRef.current = createClientRequestId('tx');
 
     if (editingTransaction) {
       const txType = editingTransaction.type || 'expense';
@@ -126,7 +153,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             : 'supermarket'
       );
       setType(txType);
-      setAmount(editingTransaction.amount !== undefined && editingTransaction.amount !== null ? String(editingTransaction.amount) : '');
+      setAmount(
+        editingTransaction.amount !== undefined && editingTransaction.amount !== null
+          ? String(editingTransaction.amount)
+          : ''
+      );
       setDescription(editingTransaction.description || '');
       setDate(editingTransaction.date || new Date().toISOString().split('T')[0]);
       setAllowNegative(true);
@@ -139,20 +170,75 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         setCustomCategory(existingCat);
       }
     } else {
-      setRegister('ticket_counter');
-      setType('expense');
-      setAmount('');
-      setDescription('');
-      setCategory(CATEGORY_OPTIONS_BY_TYPE.expense[0]);
-      setCustomCategory('');
-      setDate(new Date().toISOString().split('T')[0]);
+      // Restore draft if user was interrupted by a refresh or error
+      let restored = false;
+      try {
+        const rawDraft = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+        if (rawDraft) {
+          const d = JSON.parse(rawDraft) as {
+            register?: 'ticket_counter' | 'supermarket' | 'bank_payment';
+            type?: TransactionType;
+            amount?: string;
+            description?: string;
+            category?: string;
+            customCategory?: string;
+            date?: string;
+            clientRequestId?: string;
+          };
+          if (d && typeof d === 'object') {
+            setRegister(d.register || 'ticket_counter');
+            setType(d.type || 'expense');
+            setAmount(d.amount || '');
+            setDescription(d.description || '');
+            setCategory(d.category || CATEGORY_OPTIONS_BY_TYPE.expense[0]);
+            setCustomCategory(d.customCategory || '');
+            setDate(d.date || new Date().toISOString().split('T')[0]);
+            if (d.clientRequestId) clientRequestIdRef.current = d.clientRequestId;
+            restored = true;
+          }
+        }
+      } catch {
+        // Ignore draft read errors
+      }
+      if (!restored) {
+        setRegister('ticket_counter');
+        setType('expense');
+        setAmount('');
+        setDescription('');
+        setCategory(CATEGORY_OPTIONS_BY_TYPE.expense[0]);
+        setCustomCategory('');
+        setDate(new Date().toISOString().split('T')[0]);
+      }
       setAllowNegative(false);
     }
   }, [editingTransaction, isOpen]);
 
-  const resolvedCategoryPreview = category === CUSTOM_CATEGORY_VALUE
-    ? (customCategory.trim() || (CATEGORY_OPTIONS_BY_TYPE[type] || CATEGORY_OPTIONS_BY_TYPE.expense)[0])
-    : category;
+  // Continuously save New Transaction draft so polling/focus refreshes never lose typed input
+  useEffect(() => {
+    if (!isOpen || editingTransaction) return;
+    try {
+      sessionStorage.setItem(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          register,
+          type,
+          amount,
+          description,
+          category,
+          customCategory,
+          date,
+          clientRequestId: clientRequestIdRef.current,
+        })
+      );
+    } catch {
+      // Ignore storage error
+    }
+  }, [isOpen, editingTransaction, register, type, amount, description, category, customCategory, date]);
+
+  const resolvedCategoryPreview =
+    category === CUSTOM_CATEGORY_VALUE
+      ? customCategory.trim() || (CATEGORY_OPTIONS_BY_TYPE[type] || CATEGORY_OPTIONS_BY_TYPE.expense)[0]
+      : category;
 
   const numAmountPreview = Number(String(amount).replace(/,/g, '.')) || 0;
 
@@ -182,9 +268,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   if (!isOpen) return null;
 
   const availableCategories = CATEGORY_OPTIONS_BY_TYPE[type] || CATEGORY_OPTIONS_BY_TYPE.expense;
-  const resolvedCategory = category === CUSTOM_CATEGORY_VALUE
-    ? (customCategory.trim() || availableCategories[0])
-    : category;
+  const resolvedCategory =
+    category === CUSTOM_CATEGORY_VALUE
+      ? customCategory.trim() || availableCategories[0]
+      : category;
 
   const handleTypeChange = (newType: TransactionType) => {
     setType(newType);
@@ -197,13 +284,17 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const currentCash = register === 'ticket_counter' ? balances.ticketCounterCash : balances.supermarketCash;
   const numAmount = Number(String(amount).replace(/,/g, '.')) || 0;
 
-  // Adjust current register cash by reversing the original effect of editingTransaction (if posted & affecting this register)
   let effectiveCash = currentCash;
   if (editingTransaction && editingTransaction.status === 'posted') {
     const oldAmt = editingTransaction.amount || 0;
     const oldType = editingTransaction.type;
     const isOutflow = oldType === 'expense' || oldType === 'shortage' || oldType === 'transfer';
-    const isInflow = oldType === 'receipt' || oldType === 'bank_withdrawal' || oldType === 'counter_collection' || oldType === 'surplus' || oldType === 'opening_balance';
+    const isInflow =
+      oldType === 'receipt' ||
+      oldType === 'bank_withdrawal' ||
+      oldType === 'counter_collection' ||
+      oldType === 'surplus' ||
+      oldType === 'opening_balance';
 
     if (editingTransaction.register === register) {
       if (isOutflow) effectiveCash += oldAmt;
@@ -218,9 +309,21 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     (type === 'expense' || type === 'shortage' || type === 'transfer') &&
     effectiveCash - numAmount < 0;
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCancelAndDiscard = () => {
+    if (!editingTransaction) {
+      try {
+        sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+    onClose();
+  };
+
+  const performSave = async () => {
+    if (submitLockRef.current) return;
     setValidationError('');
+    setSaveError(null);
 
     if (!Number.isFinite(numAmount) || numAmount <= 0) {
       setValidationError('Please enter an amount greater than 0.');
@@ -276,46 +379,82 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       target = registerCash;
     }
 
-    if (editingTransaction && onUpdateTransaction) {
-      onUpdateTransaction(editingTransaction.id, {
-        date,
-        register,
-        type,
-        sourceAccount: source,
-        targetAccount: target,
-        amount: numAmount,
-        description: description.trim() || `${resolvedCategory} entry`,
-        category: resolvedCategory,
-        totalPaid: numAmount,
-        vatStatus: 'no_vat',
-        vatPercentage: 0,
-        vatAmount: 0
-      });
-    } else {
-      onAddTransaction({
-        date,
-        register,
-        type,
-        sourceAccount: source,
-        targetAccount: target,
-        amount: numAmount,
-        description: description.trim() || `${resolvedCategory} entry`,
-        category: resolvedCategory,
-        vatStatus: 'no_vat',
-        vatPercentage: 0,
-        vatAmount: 0,
-        totalPaid: numAmount,
-        createdBy: 'User'
-      });
+    submitLockRef.current = true;
+    setIsSaving(true);
+    try {
+      if (editingTransaction && onUpdateTransaction) {
+        await onUpdateTransaction(editingTransaction.id, editingTransaction.version || 1, {
+          date,
+          register,
+          type,
+          sourceAccount: source,
+          targetAccount: target,
+          amount: numAmount,
+          description: description.trim() || `${resolvedCategory} entry`,
+          category: resolvedCategory,
+          totalPaid: numAmount,
+          vatStatus: 'no_vat',
+          vatPercentage: 0,
+          vatAmount: 0,
+        });
+      } else {
+        await onAddTransaction(
+          {
+            date,
+            register,
+            type,
+            sourceAccount: source,
+            targetAccount: target,
+            amount: numAmount,
+            description: description.trim() || `${resolvedCategory} entry`,
+            category: resolvedCategory,
+            vatStatus: 'no_vat',
+            vatPercentage: 0,
+            vatAmount: 0,
+            totalPaid: numAmount,
+            createdBy: 'User',
+          },
+          clientRequestIdRef.current
+        );
+        try {
+          sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
+      }
+      onClose();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : 'Database write failed. Your inputs were kept safely — click Retry Save.'
+      );
+    } finally {
+      submitLockRef.current = false;
+      setIsSaving(false);
     }
-
-    onClose();
   };
 
-  const handleConfirmDelete = () => {
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void performSave();
+  };
+
+  const handleConfirmDelete = async () => {
+    if (submitLockRef.current) return;
     if (editingTransaction && onDeleteTransaction) {
-      onDeleteTransaction(editingTransaction.id);
-      onClose();
+      submitLockRef.current = true;
+      setIsSaving(true);
+      setSaveError(null);
+      try {
+        await onDeleteTransaction(editingTransaction.id, editingTransaction.version);
+        onClose();
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : 'Failed to delete entry from database.');
+      } finally {
+        submitLockRef.current = false;
+        setIsSaving(false);
+      }
     }
   };
 
@@ -337,7 +476,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           </h3>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCancelAndDiscard}
             aria-label="Close modal"
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
           >
@@ -390,7 +529,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                 min="0.01"
                 placeholder="0.00"
                 value={amount}
-                onChange={(e) => { setAmount(e.target.value); setValidationError(''); }}
+                onChange={(e) => { setAmount(e.target.value); setValidationError(''); setSaveError(null); }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -400,7 +539,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               <input
                 type="date"
                 value={date}
-                onChange={(e) => { setDate(e.target.value); setValidationError(''); }}
+                onChange={(e) => { setDate(e.target.value); setValidationError(''); setSaveError(null); }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -430,7 +569,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Accounting Category / Account</label>
             <select
               value={category}
-              onChange={(e) => { setCategory(e.target.value); setValidationError(''); }}
+              onChange={(e) => { setCategory(e.target.value); setValidationError(''); setSaveError(null); }}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
             >
               {availableCategories.map((cat) => (
@@ -489,7 +628,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               type="text"
               placeholder="Transaction description..."
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => { setDescription(e.target.value); setSaveError(null); }}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
             />
           </div>
@@ -500,12 +639,29 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             </div>
           )}
 
+          {saveError && (
+            <div className="bg-rose-50 border-2 border-rose-300 text-rose-800 rounded-xl p-3 text-xs space-y-2">
+              <div className="font-bold">Could Not Save to Cloud Database</div>
+              <div>{saveError}</div>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void performSave()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry Save (No Duplicate Created)
+              </button>
+            </div>
+          )}
+
           {confirmDelete && editingTransaction && (
             <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 space-y-2">
-              <div className="font-bold">Delete this entry permanently?</div>
+              <div className="font-bold">Delete this entry from Cloud Database permanently?</div>
               <div className="flex items-center justify-end space-x-2">
                 <button
                   type="button"
+                  disabled={isSaving}
                   onClick={() => setConfirmDelete(false)}
                   className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium"
                 >
@@ -513,10 +669,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleConfirmDelete}
+                  disabled={isSaving}
+                  onClick={() => void handleConfirmDelete()}
                   className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold"
                 >
-                  Yes, Delete Entry
+                  {isSaving ? 'Deleting...' : 'Yes, Delete Entry'}
                 </button>
               </div>
             </div>
@@ -529,8 +686,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             {editingTransaction && onDeleteTransaction && !confirmDelete && (
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => setConfirmDelete(true)}
-                className="inline-flex items-center px-3 py-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 font-semibold text-xs sm:text-sm hover:bg-rose-100 transition"
+                className="inline-flex items-center px-3 py-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 font-semibold text-xs sm:text-sm hover:bg-rose-100 transition disabled:opacity-50"
               >
                 <Trash2 className="w-4 h-4 mr-1.5" />
                 Delete
@@ -541,17 +699,24 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           <div className="flex items-center space-x-2 ml-auto">
             <button
               type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-slate-200/70 text-slate-700 font-medium text-xs sm:text-sm hover:bg-slate-200 transition"
+              disabled={isSaving}
+              onClick={handleCancelAndDiscard}
+              className="px-4 py-2 rounded-xl bg-slate-200/70 text-slate-700 font-medium text-xs sm:text-sm hover:bg-slate-200 transition disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
+              disabled={isSaving}
               form="transaction-modal-form"
-              className="px-5 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs sm:text-sm hover:bg-emerald-500 shadow-sm transition"
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs sm:text-sm hover:bg-emerald-500 shadow-sm transition disabled:opacity-60"
             >
-              {editingTransaction ? 'Save Changes' : 'Post Transaction'}
+              {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+              {isSaving
+                ? 'Saving to DB...'
+                : editingTransaction
+                  ? 'Save Changes'
+                  : 'Post Transaction'}
             </button>
           </div>
         </div>

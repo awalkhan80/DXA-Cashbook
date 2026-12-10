@@ -1,7 +1,7 @@
 # CashLedger Pro — Security Specification (Phase 0 TDD)
 
 ## 1. Data Invariants
-1. **Identity Isolation & Authenticated Access**: Every `/users/{userId}` document and `/users/{userId}/transactions/{transactionId}` document belongs strictly to `userId == request.auth.uid`, permitting either automatic anonymous sessions (`sign_in_provider == 'anonymous'`) or verified accounts (`email_verified == true`).
+1. **Identity Isolation & Verified Google Access**: Every `/users/{userId}` document and `/users/{userId}/transactions/{transactionId}` document belongs strictly to `userId == request.auth.uid` with `email_verified == true` (Google Sign-In).
 2. **Master Gate**: A transaction cannot exist or be read/written unless its parent `/users/{userId}` document exists and has `uid == request.auth.uid`.
 3. **No PII Storage**: `/users/{userId}` stores only `uid`, `seededDefaultLedger`, `createdAt`, and `updatedAt` (zero email/phone/address fields).
 4. **Immutable Ownership & Timestamps**: `ownerId`, `id`, `createdBy`, `timestamp`, and `createdAt` can never change after creation; `createdAt` and `updatedAt` must equal `request.time`.

@@ -19,15 +19,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedOrAnonymous() {
-      return isSignedIn() && (
-        request.auth.token.firebase.sign_in_provider == 'anonymous'
-        || request.auth.token.email_verified == true
-      );
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
     function isOwner(userId) {
-      return isVerifiedOrAnonymous() && request.auth.uid == userId;
+      return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function isValidId(id) {

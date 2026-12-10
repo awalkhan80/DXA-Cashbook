@@ -1,11 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Transaction } from '../types/accounting';
 import { findDuplicateMatches } from '../utils/accountingEngine';
-import { Landmark, Coffee, Camera, Popcorn, IceCream, GlassWater, Sparkles, ArrowRight, AlertTriangle } from 'lucide-react';
+import { createClientRequestId } from '../services/firestoreLedger';
+import { Landmark, Coffee, Camera, Popcorn, IceCream, GlassWater, Sparkles, ArrowRight, AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 
 interface BankCollectionsViewProps {
   transactions: Transaction[];
-  onAddTransaction: (tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>) => void;
+  onAddTransaction: (
+    tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
+    clientRequestId: string
+  ) => Promise<void>;
 }
 
 export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transactions, onAddTransaction }) => {
@@ -15,6 +19,11 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
   const [description, setDescription] = useState('');
   const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [dupError, setDupError] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const clientRequestIdRef = useRef<string>(createClientRequestId('col'));
+  const submitLockRef = useRef<boolean>(false);
 
   const counters = [
     { name: 'Café Collections', icon: Coffee, desc: 'Café counter cash transfer', register: 'supermarket' as const },
@@ -44,8 +53,8 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
 
   const dupList = [...duplicateMatches.exact, ...duplicateMatches.possible];
 
-  const handleSubmitCollection = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitCollection = async () => {
+    if (submitLockRef.current) return;
     if (!amount || Number(amount) <= 0) return;
 
     if (dupList.length > 0 && !allowDuplicate) {
@@ -54,27 +63,47 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
     }
 
     const counterObj = counters.find(c => c.name === selectedCounter);
+    submitLockRef.current = true;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      await onAddTransaction(
+        {
+          date,
+          register: counterObj ? counterObj.register : 'supermarket',
+          type: 'counter_collection',
+          sourceAccount: selectedCounter,
+          targetAccount: 'Supermarket Cash',
+          amount: Number(amount),
+          description: description || `Transfer from ${selectedCounter}`,
+          category: 'Counter Collections',
+          vatStatus: 'no_vat',
+          vatPercentage: 0,
+          vatAmount: 0,
+          totalPaid: Number(amount),
+          createdBy: 'User',
+        },
+        clientRequestIdRef.current
+      );
 
-    onAddTransaction({
-      date,
-      register: counterObj ? counterObj.register : 'supermarket',
-      type: 'counter_collection',
-      sourceAccount: selectedCounter,
-      targetAccount: 'Supermarket Cash',
-      amount: Number(amount),
-      description: description || `Transfer from ${selectedCounter}`,
-      category: 'Counter Collections',
-      vatStatus: 'no_vat',
-      vatPercentage: 0,
-      vatAmount: 0,
-      totalPaid: Number(amount),
-      createdBy: 'User'
-    });
+      clientRequestIdRef.current = createClientRequestId('col');
+      setAmount('');
+      setDescription('');
+      setAllowDuplicate(false);
+      setDupError('');
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Failed to save collection to database.'
+      );
+    } finally {
+      submitLockRef.current = false;
+      setIsSaving(false);
+    }
+  };
 
-    setAmount('');
-    setDescription('');
-    setAllowDuplicate(false);
-    setDupError('');
+  const handleSubmitCollection = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitCollection();
   };
 
   const collectionTxs = transactions.filter(t => t.type === 'counter_collection' || t.type === 'bank_withdrawal');
@@ -120,7 +149,7 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
                 step="0.01"
                 placeholder="0.00"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => { setAmount(e.target.value); setSaveError(null); }}
                 required
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
               />
@@ -131,7 +160,7 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
               <input
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => { setDate(e.target.value); setSaveError(null); }}
                 required
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
               />
@@ -143,7 +172,7 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
                 type="text"
                 placeholder="Daily shift collection..."
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => { setDescription(e.target.value); setSaveError(null); }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -179,11 +208,26 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
               </div>
             )}
 
+            {saveError && (
+              <div className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl p-3 text-xs space-y-2">
+                <div className="font-bold">{saveError}</div>
+                <button
+                  type="button"
+                  onClick={() => void submitCollection()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Retry Save
+                </button>
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition shadow-md shadow-emerald-900/20"
+              disabled={isSaving}
+              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-md shadow-emerald-900/20 inline-flex items-center justify-center gap-2"
             >
-              Post Counter Collection
+              {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+              {isSaving ? 'Saving...' : 'Post Counter Collection'}
             </button>
           </form>
         </div>

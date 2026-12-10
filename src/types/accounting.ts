@@ -57,6 +57,12 @@ export interface Transaction {
   createdBy: string;
   isDuplicate?: boolean;
   originalTransactionId?: string;
+  version?: number;
+  clientRequestId?: string;
+  updatedAt?: string;
+  updatedByDeviceId?: string;
+  updatedByDeviceLabel?: string;
+  syncStatus?: 'synced' | 'pending' | 'error';
   history?: {
     timestamp: string;
     action: string;

@@ -49,11 +49,15 @@ export interface ReconciliationApprovalPayload {
   toDeleteIds: string[];
 }
 
+import { createClientRequestId } from '../services/firestoreLedger';
+import { readOfflineQueue } from '../services/offlineQueue';
+
 interface ReconciliationViewProps {
   transactions: Transaction[];
   onAddTransaction: (
-    tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>
-  ) => void;
+    tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
+    clientRequestId?: string
+  ) => Promise<void> | void;
   onApplyExcelReconciliation: (payload: ReconciliationApprovalPayload) => Promise<void>;
   isCloudConnected: boolean;
   isCloudBusy: boolean;
@@ -253,10 +257,13 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
     await onApplyExcelReconciliation(payload);
     setIsConfirmModalOpen(false);
     setSelectedDiffIds({});
+    const queuedOffline =
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      readOfflineQueue().some((op) => op.kind === 'reconcile');
     setApplySuccessMsg(
-      `Applied ${payload.toAdd.length} additions, ${payload.toUpdate.length} updates, and ${payload.toDeleteIds.length} removals to ${
-        isCloudConnected ? 'Cloud Database (Firestore)' : 'local ledger'
-      }.`
+      queuedOffline
+        ? `Queued Pending Sync: ${payload.toAdd.length} additions, ${payload.toUpdate.length} updates, and ${payload.toDeleteIds.length} removals will sync automatically when connected.`
+        : `Saved Successfully! Applied ${payload.toAdd.length} additions, ${payload.toUpdate.length} updates, and ${payload.toDeleteIds.length} removals to Firebase Firestore.`
     );
   };
 
@@ -295,37 +302,53 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
   const actual = hasManualCountInput ? Number(actualCashCount) || 0 : 0;
   const difference = actual - expectedCash;
 
-  const handleRecordAdjustment = (type: 'shortage' | 'surplus') => {
+  const handleRecordAdjustment = async (type: 'shortage' | 'surplus') => {
     if (!hasManualCountInput || Math.abs(difference) < 0.01) return;
 
-    onAddTransaction({
-      date,
-      register,
-      type,
-      sourceAccount:
-        register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash',
-      targetAccount:
-        type === 'shortage' ? 'Cash Shortage Adjustment' : 'Cash Surplus Adjustment',
-      amount: Math.abs(difference),
-      description:
-        notes ||
-        `Daily cash reconciliation ${type}: Expected ${expectedCash.toFixed(2)}, Actual ${actual.toFixed(2)}`,
-      category: type === 'shortage' ? 'Cash Shortage' : 'Cash Surplus',
-      vatStatus: 'no_vat',
-      vatPercentage: 0,
-      vatAmount: 0,
-      totalPaid: Math.abs(difference),
-      createdBy: 'User',
-    });
+    try {
+      const reqId = createClientRequestId('adj');
+      await onAddTransaction(
+        {
+          date,
+          register,
+          type,
+          sourceAccount:
+            register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash',
+          targetAccount:
+            type === 'shortage' ? 'Cash Shortage Adjustment' : 'Cash Surplus Adjustment',
+          amount: Math.abs(difference),
+          description:
+            notes ||
+            `Daily cash reconciliation ${type}: Expected ${expectedCash.toFixed(2)}, Actual ${actual.toFixed(2)}`,
+          category: type === 'shortage' ? 'Cash Shortage' : 'Cash Surplus',
+          vatStatus: 'no_vat',
+          vatPercentage: 0,
+          vatAmount: 0,
+          totalPaid: Math.abs(difference),
+          createdBy: 'User',
+        },
+        reqId
+      );
 
-    setActualCashCount('');
-    setDenominationCounts({});
-    setNotes('');
-    setCashSavedMsg(
-      `Recorded AED ${Math.abs(difference).toFixed(2)} ${type} adjustment for ${
-        register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket'
-      }.`
-    );
+      const queuedOffline =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        readOfflineQueue().some((op) => op.kind === 'create' && op.clientRequestId === reqId);
+
+      setActualCashCount('');
+      setDenominationCounts({});
+      setNotes('');
+      setCashSavedMsg(
+        queuedOffline
+          ? `Queued AED ${Math.abs(difference).toFixed(2)} ${type} adjustment for Pending Sync.`
+          : `Saved Successfully: AED ${Math.abs(difference).toFixed(2)} ${type} adjustment for ${
+              register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket'
+            }.`
+      );
+    } catch (err) {
+      setParseError(
+        err instanceof Error ? err.message : 'Failed to save adjustment to Cloud Database.'
+      );
+    }
   };
 
   const totalDifferenceCount = summary
@@ -388,7 +411,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                   <span>1. Upload Excel Sheet to Compare</span>
                   {isCloudConnected && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-semibold border border-emerald-200">
-                      <Cloud className="w-3 h-3" /> Firestore Connected
+                      <Cloud className="w-3 h-3" /> Cloud Database Connected
                     </span>
                   )}
                 </h3>
@@ -1067,7 +1090,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                 {hasManualCountInput && difference < -0.005 && (
                   <button
                     type="button"
-                    onClick={() => handleRecordAdjustment('shortage')}
+                    onClick={() => void handleRecordAdjustment('shortage')}
                     className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-sm transition shadow-sm"
                   >
                     Record Cash Shortage Adjustment
@@ -1076,7 +1099,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                 {hasManualCountInput && difference > 0.005 && (
                   <button
                     type="button"
-                    onClick={() => handleRecordAdjustment('surplus')}
+                    onClick={() => void handleRecordAdjustment('surplus')}
                     className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition shadow-sm"
                   >
                     Record Cash Surplus Adjustment
@@ -1102,8 +1125,8 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                 </h3>
                 <p className="text-xs text-slate-500">
                   {isCloudConnected
-                    ? 'Changes will be saved permanently to Firestore Cloud Database.'
-                    : 'Changes will be saved to your local register cache (Sign in to sync to Cloud).'}
+                    ? 'Changes will be saved permanently to your shared Firebase Firestore Cloud Database.'
+                    : 'Unable to reach Firebase Cloud Database right now.'}
                 </p>
               </div>
             </div>
