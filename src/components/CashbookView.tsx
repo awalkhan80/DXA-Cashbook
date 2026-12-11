@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { Transaction } from '../types/accounting';
 import { calculateBalances, findExistingDuplicateIds } from '../utils/accountingEngine';
-import { Ticket, Store, PlusCircle, Search, History, RotateCcw, AlertCircle, AlertTriangle, Edit3, Database, Trash2, X } from 'lucide-react';
+import { Ticket, Store, PlusCircle, Search, History, RotateCcw, AlertCircle, AlertTriangle, Edit3, Database, Trash2, X, Table2 } from 'lucide-react';
 
 interface CashbookViewProps {
   transactions: Transaction[];
   register: 'ticket_counter' | 'supermarket' | 'all';
   onOpenAddModal: () => void;
+  onOpenMultiEntryModal?: () => void;
   onOpenEditModal: (tx: Transaction) => void;
   onReverseTransaction: (id: string) => void;
   onDeleteTransaction?: (id: string) => void;
@@ -17,6 +18,7 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
   transactions,
   register,
   onOpenAddModal,
+  onOpenMultiEntryModal,
   onOpenEditModal,
   onReverseTransaction,
   onDeleteTransaction,
@@ -94,24 +96,29 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {onClearTransactions && registerTransactionsCount > 0 && (
+            {onClearTransactions && register !== 'supermarket' && registerTransactionsCount > 0 && (
               <button
                 onClick={() => setIsClearConfirmOpen(true)}
-                className="flex-1 sm:flex-none justify-center px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-xs sm:text-sm transition flex items-center"
+                className="flex-1 sm:flex-none justify-center px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-xs sm:text-sm transition flex items-center whitespace-nowrap shrink-0"
               >
                 <Trash2 className="w-4 h-4 mr-1.5 shrink-0" />
                 <span>
-                  {register === 'ticket_counter'
-                    ? 'Clear Counter'
-                    : register === 'supermarket'
-                      ? 'Clear Market'
-                      : 'Clear All'}
+                  {register === 'ticket_counter' ? 'Clear Counter' : 'Clear All'}
                 </span>
+              </button>
+            )}
+            {onOpenMultiEntryModal && (
+              <button
+                type="button"
+                onClick={onOpenMultiEntryModal}
+                className="flex-1 sm:flex-none justify-center px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs sm:text-sm transition shadow-sm flex items-center whitespace-nowrap shrink-0"
+              >
+                <Table2 className="w-4 h-4 mr-1.5 shrink-0 text-emerald-400" /> Excel Sheet Entry
               </button>
             )}
             <button
               onClick={onOpenAddModal}
-              className="flex-1 sm:flex-none justify-center px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs sm:text-sm transition shadow-sm flex items-center"
+              className="flex-1 sm:flex-none justify-center px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs sm:text-sm transition shadow-sm flex items-center whitespace-nowrap shrink-0"
             >
               <PlusCircle className="w-4 h-4 mr-1.5 shrink-0" /> Add Entry
             </button>
@@ -516,7 +523,7 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
       )}
 
       {/* Clear Transactions Confirmation Modal */}
-      {isClearConfirmOpen && onClearTransactions && (
+      {isClearConfirmOpen && onClearTransactions && register !== 'supermarket' && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-slate-200">
             <div className="flex items-center space-x-3 mb-3">
@@ -526,16 +533,14 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
               <h3 className="text-lg font-bold text-slate-900">
                 {register === 'ticket_counter'
                   ? 'Remove Ticket Counter Entries?'
-                  : register === 'supermarket'
-                    ? 'Remove Supermarket Entries?'
-                    : 'Remove All Transactions?'}
+                  : 'Remove All Transactions?'}
               </h3>
             </div>
 
             <p className="text-sm text-slate-600 mb-6">
               {register === 'all'
                 ? `This will permanently remove all ${registerTransactionsCount} transactions across every register.`
-                : `This will permanently remove all ${registerTransactionsCount} entries from ${register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket'}.`}
+                : `This will permanently remove all ${registerTransactionsCount} entries from Ticket Counter.`}
             </p>
 
             <div className="flex justify-end space-x-3">

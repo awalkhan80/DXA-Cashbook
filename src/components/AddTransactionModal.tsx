@@ -1,8 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Transaction, TransactionType } from '../types/accounting';
 import { calculateBalances, findDuplicateMatches } from '../utils/accountingEngine';
+import {
+  CATEGORY_OPTIONS_BY_TYPE,
+  EntryRegister,
+  resolveDoubleEntryAccounts,
+} from '../utils/multiEntryParser';
+import { MultiEntrySheet } from './MultiEntrySheet';
 import { createClientRequestId } from '../services/firestoreLedger';
-import { PlusCircle, AlertTriangle, Edit3, Trash2, X, Loader2, RefreshCw } from 'lucide-react';
+import { PlusCircle, AlertTriangle, Edit3, Trash2, X, Loader2, RefreshCw, Table2 } from 'lucide-react';
 
 interface AddTransactionModalProps {
   isOpen: boolean;
@@ -10,6 +16,10 @@ interface AddTransactionModalProps {
   onAddTransaction: (
     tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
     clientRequestId: string
+  ) => Promise<void>;
+  onBatchAddTransactions?: (
+    txs: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>[],
+    batchRequestId: string
   ) => Promise<void>;
   onUpdateTransaction?: (
     id: string,
@@ -19,78 +29,11 @@ interface AddTransactionModalProps {
   onDeleteTransaction?: (id: string, expectedVersion?: number) => Promise<void>;
   transactions: Transaction[];
   editingTransaction?: Transaction | null;
+  initialMode?: 'single' | 'multi';
+  defaultRegister?: EntryRegister;
 }
 
 const DRAFT_STORAGE_KEY = 'cashledger_add_tx_draft_v1';
-
-const CATEGORY_OPTIONS_BY_TYPE: Record<TransactionType, string[]> = {
-  expense: [
-    'Café Expenses',
-    'Supermarket Operating Expense',
-    'Buggy Fuel & Petrol',
-    'Buggy Station Rent',
-    'Buggy Station Rent (Advance)',
-    'Buggy Station Rent (Payback)',
-    'Buggy Repairs & Maintenance',
-    'Buggy Station Maintenance',
-    'Photo Studio Supplies',
-    'Utilities & Water',
-    'Printing & Stationery',
-    'Staff Salary & Advances',
-    'Staff Sales Commission',
-    'Marketing & Customer Reviews',
-    'Recovery & Towing Charges',
-    'Tripa Vehicle Expense',
-    'Popcorn Counter Settlement',
-    'Owner Personal Drawings - Faran',
-    'Supermarket Expense',
-    'Supermarket Petty Cash',
-    'Ticket Counter Minus Balance',
-    'General Expenses',
-  ],
-  receipt: [
-    'Buggy Rent Revenue',
-    'Ticket Counter Sales Access Amount',
-    'Supermarket Sales Revenue',
-    'Owner Capital Injection',
-    'Owner Cash Advance',
-    'Capital & Funding Receipts',
-    'Foreign Exchange Surplus',
-    'Other Cash Receipt',
-  ],
-  bank_withdrawal: [
-    'Bank Withdrawal',
-    'Bank Cash Withdrawal — Main Account',
-  ],
-  counter_collection: [
-    'Counter Collections — Café',
-    'Counter Collections — Photo Studio',
-    'Counter Collections — Popcorn',
-    'Counter Collections — Ice Cream',
-    'Counter Collections — Juice',
-    'Counter Collections — Necklace',
-  ],
-  transfer: [
-    'Inter-Register Petty Cash Transfer',
-    'Supermarket Petty Cash',
-    'Ticket Counter Cash Transfer',
-  ],
-  opening_balance: [
-    'Opening Balance',
-    'Opening Balance Equity',
-  ],
-  shortage: [
-    'Counter Deficit Settlement',
-    'Cash Shortage Adjustment',
-  ],
-  surplus: [
-    'Cash Surplus Adjustment',
-    'Foreign Exchange Surplus',
-  ],
-  reversal: [
-    'Audit Reversal Adjustment',
-  ],
-};
 
 const CUSTOM_CATEGORY_VALUE = '__custom__';
 
@@ -98,12 +41,16 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   isOpen,
   onClose,
   onAddTransaction,
+  onBatchAddTransactions,
   onUpdateTransaction,
   onDeleteTransaction,
   transactions,
   editingTransaction,
+  initialMode = 'single',
+  defaultRegister = 'ticket_counter',
 }) => {
-  const [register, setRegister] = useState<'ticket_counter' | 'supermarket' | 'bank_payment'>('ticket_counter');
+  const [entryMode, setEntryMode] = useState<'single' | 'multi'>(initialMode);
+  const [register, setRegister] = useState<EntryRegister>(defaultRegister);
   const [type, setType] = useState<TransactionType>('expense');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
@@ -120,6 +67,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const clientRequestIdRef = useRef<string>(createClientRequestId('tx'));
   const initializedKeyRef = useRef<string | null>(null);
   const submitLockRef = useRef<boolean>(false);
+  const multiDiscardRef = useRef<(() => void) | null>(null);
 
   // Initialize ONLY when modal opens or the target edit transaction ID changes (never clobbering active typing on 5s refresh!)
   useEffect(() => {
@@ -128,12 +76,15 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
-    const nextInitKey = editingTransaction ? `edit:${editingTransaction.id}` : 'add';
+    const nextInitKey = editingTransaction
+      ? `edit:${editingTransaction.id}`
+      : `add:${initialMode}:${defaultRegister}`;
     if (initializedKeyRef.current === nextInitKey) {
       return;
     }
     initializedKeyRef.current = nextInitKey;
 
+    setEntryMode(editingTransaction ? 'single' : initialMode);
     setValidationError('');
     setSaveError(null);
     setConfirmDelete(false);
@@ -201,7 +152,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         // Ignore draft read errors
       }
       if (!restored) {
-        setRegister('ticket_counter');
+        setRegister(defaultRegister);
         setType('expense');
         setAmount('');
         setDescription('');
@@ -211,7 +162,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       }
       setAllowNegative(false);
     }
-  }, [editingTransaction, isOpen]);
+  }, [editingTransaction, isOpen, initialMode, defaultRegister]);
 
   // Continuously save New Transaction draft so polling/focus refreshes never lose typed input
   useEffect(() => {
@@ -316,6 +267,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       } catch {
         // Ignore
       }
+      if (multiDiscardRef.current) {
+        multiDiscardRef.current();
+      }
     }
     onClose();
   };
@@ -350,34 +304,12 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
-    const registerCash =
-      register === 'ticket_counter'
-        ? 'Ticket Counter Cash'
-        : register === 'bank_payment'
-          ? editingTransaction?.sourceAccount || 'Company Bank Account'
-          : 'Supermarket Cash';
-    let source = registerCash;
-    let target = resolvedCategory;
-
-    if (register === 'bank_payment') {
-      source = editingTransaction?.sourceAccount || 'Company Bank Account';
-      target = resolvedCategory;
-    } else if (type === 'bank_withdrawal') {
-      source = 'Bank Account';
-      target = registerCash;
-    } else if (type === 'counter_collection' || type === 'receipt' || type === 'surplus') {
-      source = resolvedCategory;
-      target = registerCash;
-    } else if (type === 'transfer') {
-      source = registerCash;
-      target = register === 'ticket_counter' ? 'Supermarket Cash' : 'Ticket Counter Cash';
-    } else if (type === 'opening_balance') {
-      source = 'Opening Balance Equity';
-      target = registerCash;
-    } else if (type === 'shortage') {
-      source = registerCash;
-      target = registerCash;
-    }
+    const { sourceAccount: source, targetAccount: target } = resolveDoubleEntryAccounts(
+      register,
+      type,
+      resolvedCategory,
+      editingTransaction?.sourceAccount
+    );
 
     submitLockRef.current = true;
     setIsSaving(true);
@@ -458,15 +390,25 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     }
   };
 
+  const isMultiMode = !editingTransaction && entryMode === 'multi' && Boolean(onBatchAddTransactions);
+
   return (
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] flex flex-col shadow-2xl border border-slate-200 animate-in fade-in zoom-in duration-200">
+      <div
+        className={`bg-white rounded-t-2xl sm:rounded-2xl w-full max-h-[94dvh] flex flex-col shadow-2xl border border-slate-200 animate-in fade-in zoom-in duration-200 ${
+          isMultiMode ? 'max-w-6xl' : 'max-w-lg'
+        }`}
+      >
         {/* Sticky Modal Header */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-100 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-slate-100 shrink-0">
           <h3 className="text-base sm:text-lg font-bold text-slate-900 flex items-center">
             {editingTransaction ? (
               <span className="flex items-center">
                 <Edit3 className="w-5 h-5 mr-2 text-indigo-600 shrink-0" /> Edit Transaction
+              </span>
+            ) : isMultiMode ? (
+              <span className="flex items-center">
+                <Table2 className="w-5 h-5 mr-2 text-emerald-600 shrink-0" /> Multiple Entry Sheet (Excel Mode)
               </span>
             ) : (
               <span className="flex items-center">
@@ -474,16 +416,59 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               </span>
             )}
           </h3>
-          <button
-            type="button"
-            onClick={handleCancelAndDiscard}
-            aria-label="Close modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-2 ml-auto">
+            {!editingTransaction && onBatchAddTransactions && (
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('single')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                    entryMode === 'single'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Single Entry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('multi')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                    entryMode === 'multi'
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5 text-emerald-400" />
+                  Excel Sheet (Multi-Entry)
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleCancelAndDiscard}
+              aria-label="Close modal"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
+        {isMultiMode && onBatchAddTransactions ? (
+          <MultiEntrySheet
+            transactions={transactions}
+            defaultRegister={defaultRegister}
+            onBatchAddTransactions={onBatchAddTransactions}
+            onClose={onClose}
+            onRegisterDiscardHandler={(fn) => {
+              multiDiscardRef.current = fn;
+            }}
+          />
+        ) : (
+        <>
         {/* Scrollable Form Body */}
         <form id="transaction-modal-form" noValidate onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 text-sm">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -720,6 +705,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             </button>
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

@@ -137,6 +137,104 @@ export function calculateBalances(transactions: Transaction[]) {
   };
 }
 
+export type DashboardFlowFilter = 'all' | 'cash_in' | 'cash_out';
+export type DashboardRegisterFilter = 'all' | 'ticket_counter' | 'supermarket' | 'bank_payment';
+
+export interface CashFlowFilterOptions {
+  flow?: DashboardFlowFilter;
+  register?: DashboardRegisterFilter;
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+}
+
+export function isCashInTransaction(tx: Pick<Transaction, 'type' | 'register'>): boolean {
+  return (
+    tx.type === 'opening_balance' ||
+    tx.type === 'bank_withdrawal' ||
+    tx.type === 'receipt' ||
+    tx.type === 'counter_collection' ||
+    tx.type === 'surplus' ||
+    (tx.type === 'transfer' && tx.register === 'supermarket')
+  );
+}
+
+export function filterAndSummarizeCashFlow(
+  transactions: Transaction[],
+  options: CashFlowFilterOptions = {}
+): {
+  filteredTransactions: Transaction[];
+  cashInTotal: number;
+  cashOutTotal: number;
+  netCashFlow: number;
+  cashInCount: number;
+  cashOutCount: number;
+} {
+  const {
+    flow = 'all',
+    register = 'all',
+    startDate = '',
+    endDate = '',
+    search = '',
+  } = options;
+
+  const q = search.trim().toLowerCase();
+  const active = Array.isArray(transactions)
+    ? transactions.filter((t) => t && t.status === 'posted')
+    : [];
+
+  const scoped = active.filter((t) => {
+    if (register !== 'all' && t.register !== register) return false;
+    if (startDate && t.date < startDate) return false;
+    if (endDate && t.date > endDate) return false;
+    if (q) {
+      const hay = `${t.description || ''} ${t.category || ''} ${t.supplierName || ''} ${t.invoiceNumber || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  let cashInTotal = 0;
+  let cashOutTotal = 0;
+  let cashInCount = 0;
+  let cashOutCount = 0;
+
+  const filteredTransactions: Transaction[] = [];
+
+  for (const t of scoped) {
+    const amt = Number(t.amount) || 0;
+    const isIn = isCashInTransaction(t);
+
+    if (flow === 'cash_in' && !isIn) continue;
+    if (flow === 'cash_out' && isIn) continue;
+
+    filteredTransactions.push(t);
+    if (isIn) {
+      cashInTotal += amt;
+      cashInCount += 1;
+    } else {
+      cashOutTotal += amt;
+      cashOutCount += 1;
+    }
+  }
+
+  filteredTransactions.sort((a, b) => {
+    const d = String(b.date || '').localeCompare(String(a.date || ''));
+    if (d !== 0) return d;
+    return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
+  });
+
+  return {
+    filteredTransactions,
+    cashInTotal: Math.round(cashInTotal * 100) / 100,
+    cashOutTotal: Math.round(cashOutTotal * 100) / 100,
+    netCashFlow: Math.round((cashInTotal - cashOutTotal) * 100) / 100,
+    cashInCount,
+    cashOutCount,
+  };
+}
+
+
 /**
  * Find matching posted duplicate transactions for a candidate entry.
  * Matches exact reference/invoice (same register & amount) or same register + date + amount + description/category.

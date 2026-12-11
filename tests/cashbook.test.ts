@@ -4,7 +4,11 @@ import { after, before, test } from 'node:test';
 import { createCashbookApp } from '../server/app';
 import { DIRTY_DOZEN_CASES } from '../firestore.rules.test';
 import { INITIAL_TRANSACTIONS } from '../src/data/initialTransactions';
-import { calculateBalances } from '../src/utils/accountingEngine';
+import { calculateBalances, filterAndSummarizeCashFlow } from '../src/utils/accountingEngine';
+import {
+  buildTransactionPayloadFromDraft,
+  parsePastedExcelText,
+} from '../src/utils/multiEntryParser';
 import {
   StorageLike,
   applyPendingQueueToTransactions,
@@ -175,3 +179,99 @@ test('INITIAL_TRANSACTIONS conform to Firestore rule field bounds and calculateB
   assert.ok(Number.isFinite(bal.combinedCash));
   assert.equal(DIRTY_DOZEN_CASES.length, 12);
 });
+
+test('filterAndSummarizeCashFlow filters Cash In, Cash Out, register, and date ranges accurately', () => {
+  const sample: Transaction[] = [
+    {
+      ...INITIAL_TRANSACTIONS[0],
+      id: 't1',
+      date: '2026-12-01',
+      register: 'ticket_counter',
+      type: 'receipt',
+      amount: 1000,
+      status: 'posted',
+    },
+    {
+      ...INITIAL_TRANSACTIONS[0],
+      id: 't2',
+      date: '2026-12-02',
+      register: 'ticket_counter',
+      type: 'expense',
+      amount: 350,
+      status: 'posted',
+    },
+    {
+      ...INITIAL_TRANSACTIONS[0],
+      id: 't3',
+      date: '2026-12-02',
+      register: 'supermarket',
+      type: 'transfer',
+      amount: 200,
+      status: 'posted',
+    },
+    {
+      ...INITIAL_TRANSACTIONS[0],
+      id: 't4',
+      date: '2026-12-02',
+      register: 'ticket_counter',
+      type: 'expense',
+      amount: 999,
+      status: 'reversed',
+    },
+  ];
+
+  const all = filterAndSummarizeCashFlow(sample, { flow: 'all' });
+  assert.equal(all.cashInTotal, 1200);
+  assert.equal(all.cashOutTotal, 350);
+  assert.equal(all.netCashFlow, 850);
+  assert.equal(all.filteredTransactions.length, 3);
+
+  const onlyIn = filterAndSummarizeCashFlow(sample, { flow: 'cash_in' });
+  assert.equal(onlyIn.cashInTotal, 1200);
+  assert.equal(onlyIn.cashOutTotal, 0);
+  assert.equal(onlyIn.filteredTransactions.length, 2);
+
+  const onlyOut = filterAndSummarizeCashFlow(sample, { flow: 'cash_out' });
+  assert.equal(onlyOut.cashInTotal, 0);
+  assert.equal(onlyOut.cashOutTotal, 350);
+  assert.equal(onlyOut.filteredTransactions.length, 1);
+
+  const dec2Only = filterAndSummarizeCashFlow(sample, {
+    startDate: '2026-12-02',
+    endDate: '2026-12-02',
+  });
+  assert.equal(dec2Only.cashInTotal, 200);
+  assert.equal(dec2Only.cashOutTotal, 350);
+  assert.equal(dec2Only.netCashFlow, -150);
+});
+
+test('parsePastedExcelText and buildTransactionPayloadFromDraft parse Excel TSV rows safely', () => {
+  const pasted = [
+    'Date\tRegister\tType\tCategory\tDescription\tAmount',
+    '10-Dec-26\tSupermarket\tExpense\tCafé Expenses\tMilk & Coffee Beans\tAED 145.50',
+    '2026-12-10\tTicket Counter\tReceipt\tBuggy Rent Revenue\tMorning Buggy Tours\t1,200.00',
+  ].join('\n');
+
+  const rows = parsePastedExcelText(pasted, {
+    date: '2026-12-10',
+    register: 'ticket_counter',
+    type: 'expense',
+  });
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].date, '2026-12-10');
+  assert.equal(rows[0].register, 'supermarket');
+  assert.equal(rows[0].type, 'expense');
+  assert.equal(rows[0].amount, '145.5');
+
+  const payload1 = buildTransactionPayloadFromDraft(rows[0]);
+  assert.equal(payload1.sourceAccount, 'Supermarket Cash');
+  assert.equal(payload1.targetAccount, 'Café Expenses');
+  assert.equal(payload1.amount, 145.5);
+
+  const payload2 = buildTransactionPayloadFromDraft(rows[1]);
+  assert.equal(payload2.register, 'ticket_counter');
+  assert.equal(payload2.type, 'receipt');
+  assert.equal(payload2.targetAccount, 'Ticket Counter Cash');
+  assert.equal(payload2.amount, 1200);
+});
+

@@ -94,6 +94,10 @@ export default function App() {
 
   // Modals & UI controls
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [addModalMode, setAddModalMode] = useState<'single' | 'multi'>('single');
+  const [addModalDefaultRegister, setAddModalDefaultRegister] = useState<
+    'ticket_counter' | 'supermarket' | 'bank_payment'
+  >('ticket_counter');
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(
@@ -594,6 +598,49 @@ export default function App() {
     await run();
   };
 
+  // Batch add from Excel Sheet (Multiple Entry) with deterministic IDs & offline queue support
+  const handleBatchAddTransactions = async (
+    txList: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>[],
+    batchRequestId: string
+  ): Promise<void> => {
+    if (!uid) throw new Error('Please sign in with Google first.');
+    if (!txList.length) return;
+    const reqKey = sanitizeFirestoreId(batchRequestId || createClientRequestId('batch'), 'batch');
+    const nowIso = new Date().toISOString();
+    const formatted: Partial<Transaction>[] = txList.map((txData, idx) => {
+      const txId = sanitizeFirestoreId(`${reqKey}_r${idx}`, 'tx');
+      return {
+        ...txData,
+        id: txId,
+        timestamp: nowIso,
+        status: 'posted',
+        journalEntries: generateJournalEntries(
+          txData.type,
+          txData.sourceAccount,
+          txData.targetAccount,
+          txData.amount
+        ),
+      };
+    });
+
+    const run = async () => {
+      await executeAutoSave(
+        `batch:${reqKey}`,
+        () => batchCreateTransactionsInFirestore(uid, formatted),
+        () => ({
+          queueId: createQueueId('q_batch'),
+          kind: 'batch_create',
+          batchRequestId: reqKey,
+          transactions: formatted,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        }),
+        run
+      );
+    };
+    await run();
+  };
+
   // Update transaction with conflict protection & offline queue support
   const handleUpdateTransaction = async (
     id: string,
@@ -971,6 +1018,14 @@ export default function App() {
         setActiveTab={setActiveTab}
         onOpenAddModal={() => {
           setEditingTransaction(null);
+          setAddModalMode('single');
+          setAddModalDefaultRegister(
+            activeTab === 'supermarket'
+              ? 'supermarket'
+              : activeTab === 'bank_payments'
+                ? 'bank_payment'
+                : 'ticket_counter'
+          );
           setIsAddModalOpen(true);
         }}
         onOpenImportModal={() => setIsImportModalOpen(true)}
@@ -1109,6 +1164,14 @@ export default function App() {
             setActiveTab={setActiveTab}
             onOpenAddModal={() => {
               setEditingTransaction(null);
+              setAddModalMode('single');
+              setAddModalDefaultRegister('ticket_counter');
+              setIsAddModalOpen(true);
+            }}
+            onOpenMultiEntryModal={() => {
+              setEditingTransaction(null);
+              setAddModalMode('multi');
+              setAddModalDefaultRegister('ticket_counter');
               setIsAddModalOpen(true);
             }}
           />
@@ -1120,10 +1183,19 @@ export default function App() {
             register="ticket_counter"
             onOpenAddModal={() => {
               setEditingTransaction(null);
+              setAddModalMode('single');
+              setAddModalDefaultRegister('ticket_counter');
+              setIsAddModalOpen(true);
+            }}
+            onOpenMultiEntryModal={() => {
+              setEditingTransaction(null);
+              setAddModalMode('multi');
+              setAddModalDefaultRegister('ticket_counter');
               setIsAddModalOpen(true);
             }}
             onOpenEditModal={(tx) => {
               setEditingTransaction(tx);
+              setAddModalMode('single');
               setIsAddModalOpen(true);
             }}
             onReverseTransaction={handleReverseTransaction}
@@ -1138,15 +1210,23 @@ export default function App() {
             register="supermarket"
             onOpenAddModal={() => {
               setEditingTransaction(null);
+              setAddModalMode('single');
+              setAddModalDefaultRegister('supermarket');
+              setIsAddModalOpen(true);
+            }}
+            onOpenMultiEntryModal={() => {
+              setEditingTransaction(null);
+              setAddModalMode('multi');
+              setAddModalDefaultRegister('supermarket');
               setIsAddModalOpen(true);
             }}
             onOpenEditModal={(tx) => {
               setEditingTransaction(tx);
+              setAddModalMode('single');
               setIsAddModalOpen(true);
             }}
             onReverseTransaction={handleReverseTransaction}
             onDeleteTransaction={(id) => void handleDeleteTransaction(id)}
-            onClearTransactions={(reg) => void handleClearTransactions(reg)}
           />
         )}
 
@@ -1156,10 +1236,19 @@ export default function App() {
             register="all"
             onOpenAddModal={() => {
               setEditingTransaction(null);
+              setAddModalMode('single');
+              setAddModalDefaultRegister('ticket_counter');
+              setIsAddModalOpen(true);
+            }}
+            onOpenMultiEntryModal={() => {
+              setEditingTransaction(null);
+              setAddModalMode('multi');
+              setAddModalDefaultRegister('ticket_counter');
               setIsAddModalOpen(true);
             }}
             onOpenEditModal={(tx) => {
               setEditingTransaction(tx);
+              setAddModalMode('single');
               setIsAddModalOpen(true);
             }}
             onReverseTransaction={handleReverseTransaction}
@@ -1241,10 +1330,13 @@ export default function App() {
           setEditingTransaction(null);
         }}
         onAddTransaction={handleAddTransaction}
+        onBatchAddTransactions={handleBatchAddTransactions}
         onUpdateTransaction={handleUpdateTransaction}
         onDeleteTransaction={handleDeleteTransaction}
         transactions={transactions}
         editingTransaction={editingTransaction}
+        initialMode={addModalMode}
+        defaultRegister={addModalDefaultRegister}
       />
 
       <ExcelImportExportModal
