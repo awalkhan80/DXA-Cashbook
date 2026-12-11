@@ -15,6 +15,7 @@ import { ReconciliationView, ReconciliationApprovalPayload } from './components/
 import { AuditTestReportView } from './components/AuditTestReportView';
 import { TutorialView } from './components/TutorialView';
 import { AddTransactionModal } from './components/AddTransactionModal';
+import { MasterExcelSheetView, MasterSheetChangesPayload } from './components/MasterExcelSheetView';
 import { ExcelImportExportModal } from './components/ExcelImportExportModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { DeviceAuthScreen } from './components/DeviceAuthScreen';
@@ -953,6 +954,39 @@ export default function App() {
     await run();
   };
 
+  // Apply Master Excel Sheet batch edits, additions, and deletions to Firestore
+  const handleApplyMasterSheetChanges = async (
+    payload: MasterSheetChangesPayload
+  ): Promise<void> => {
+    if (!uid) throw new Error('Please sign in with Google first.');
+    const reqId = createClientRequestId('ms');
+    const reconPayload = {
+      toAdd: payload.toAdd,
+      toUpdate: payload.toUpdate.map((u) => ({
+        id: u.existingTx.id,
+        expectedVersion: u.existingTx.version,
+        updatedData: u.updatedData,
+      })),
+      toDeleteIds: payload.toDeleteIds,
+    };
+    const run = async () => {
+      await executeAutoSave(
+        `ms:${reqId}`,
+        () => applyReconciliationInFirestore(uid, reconPayload, 'master_sheet_edit'),
+        () => ({
+          queueId: createQueueId('q_ms'),
+          kind: 'reconcile',
+          requestId: reqId,
+          payload: reconPayload,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        }),
+        run
+      );
+    };
+    await run();
+  };
+
   // One-time import of existing localStorage cashbook records (preserves original local copy)
   const handleConfirmLegacyImport = async (): Promise<LegacyImportResult> => {
     if (!uid || !legacyPreview) {
@@ -1174,6 +1208,15 @@ export default function App() {
               setAddModalDefaultRegister('ticket_counter');
               setIsAddModalOpen(true);
             }}
+            onOpenMasterSheet={() => setActiveTab('master_excel_sheet')}
+          />
+        )}
+
+        {activeTab === 'master_excel_sheet' && (
+          <MasterExcelSheetView
+            transactions={transactions}
+            onApplyMasterSheetChanges={handleApplyMasterSheetChanges}
+            isCloudBusy={isMutating || isFlushingQueue}
           />
         )}
 

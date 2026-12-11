@@ -6,8 +6,12 @@ import { DIRTY_DOZEN_CASES } from '../firestore.rules.test';
 import { INITIAL_TRANSACTIONS } from '../src/data/initialTransactions';
 import { calculateBalances, filterAndSummarizeCashFlow } from '../src/utils/accountingEngine';
 import {
+  buildMasterSheetCreatePayload,
+  buildMasterSheetUpdatePatch,
   buildTransactionPayloadFromDraft,
+  isMasterRowModified,
   parsePastedExcelText,
+  transactionToMasterRow,
 } from '../src/utils/multiEntryParser';
 import {
   StorageLike,
@@ -274,4 +278,67 @@ test('parsePastedExcelText and buildTransactionPayloadFromDraft parse Excel TSV 
   assert.equal(payload2.targetAccount, 'Ticket Counter Cash');
   assert.equal(payload2.amount, 1200);
 });
+
+test('MasterExcelSheet helpers detect edits accurately and generate Firestore-compliant create/update payloads across all modules', () => {
+  const existingBankTx: Transaction = {
+    ...INITIAL_TRANSACTIONS[0],
+    id: 'bp_101',
+    date: '2026-12-08',
+    register: 'bank_payment',
+    type: 'expense',
+    sourceAccount: 'Company Bank Account',
+    targetAccount: 'Utilities & Water',
+    amount: 1050,
+    totalPaid: 1050,
+    vatStatus: 'included',
+    vatPercentage: 5,
+    vatAmount: 50,
+    supplierName: 'DEWA',
+    description: 'Electricity bill',
+    category: 'Utilities & Water',
+    status: 'posted',
+  };
+
+  const untouched = transactionToMasterRow(existingBankTx);
+  assert.equal(isMasterRowModified(existingBankTx, untouched), false);
+
+  const edited = {
+    ...untouched,
+    register: 'supermarket' as const,
+    amount: '2100',
+    vatAmount: '100',
+    description: 'Electricity bill corrected',
+  };
+  assert.equal(isMasterRowModified(existingBankTx, edited), true);
+
+  const patch = buildMasterSheetUpdatePatch(existingBankTx, edited);
+  assert.equal(patch.register, 'supermarket');
+  assert.equal(patch.sourceAccount, 'Supermarket Cash');
+  assert.equal(patch.amount, 2100);
+  assert.equal(patch.vatAmount, 100);
+  assert.equal(patch.vatPercentage, 5);
+  assert.equal(patch.vatStatus, 'included');
+
+  const created = buildMasterSheetCreatePayload(
+    {
+      rowKey: 'new_1',
+      date: '2026-12-10',
+      register: 'ticket_counter',
+      type: 'receipt',
+      category: 'Buggy Rent Revenue',
+      description: 'Evening Desert Buggy Tour',
+      supplierOrRef: 'INV-909',
+      amount: '525',
+      vatAmount: '25',
+      status: 'posted',
+    },
+    'ms_test_1'
+  );
+  assert.equal(created.register, 'ticket_counter');
+  assert.equal(created.targetAccount, 'Ticket Counter Cash');
+  assert.equal(created.vatPercentage, 5);
+  assert.equal(created.supplierName, 'INV-909');
+  assert.ok((created.description || '').length <= 300);
+});
+
 

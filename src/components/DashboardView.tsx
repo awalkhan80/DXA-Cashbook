@@ -30,6 +30,7 @@ interface DashboardViewProps {
   setActiveTab: (tab: string) => void;
   onOpenAddModal: () => void;
   onOpenMultiEntryModal?: () => void;
+  onOpenMasterSheet?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -37,6 +38,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   setActiveTab,
   onOpenAddModal,
   onOpenMultiEntryModal,
+  onOpenMasterSheet,
 }) => {
   const [flowFilter, setFlowFilter] = useState<DashboardFlowFilter>('all');
   const [registerFilter, setRegisterFilter] = useState<DashboardRegisterFilter>('all');
@@ -110,6 +112,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm border border-slate-600 transition flex items-center whitespace-nowrap shrink-0"
               >
                 <Table2 className="w-4 h-4 mr-2 shrink-0 text-emerald-400" /> Excel Sheet Entry
+              </button>
+            )}
+            {onOpenMasterSheet && (
+              <button
+                type="button"
+                onClick={onOpenMasterSheet}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm transition flex items-center whitespace-nowrap shrink-0"
+              >
+                <Table2 className="w-4 h-4 mr-2 shrink-0" /> Master Sheet (Edit All)
               </button>
             )}
             <button

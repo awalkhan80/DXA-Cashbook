@@ -315,7 +315,7 @@ export function parsePastedExcelText(
 }
 
 export function resolveDoubleEntryAccounts(
-  register: EntryRegister,
+  register: Transaction['register'],
   type: TransactionType,
   resolvedCategory: string,
   existingSourceAccount?: string
@@ -325,7 +325,9 @@ export function resolveDoubleEntryAccounts(
       ? 'Ticket Counter Cash'
       : register === 'bank_payment'
         ? existingSourceAccount || 'Company Bank Account'
-        : 'Supermarket Cash';
+        : register === 'general'
+          ? 'General Cash'
+          : 'Supermarket Cash';
 
   let sourceAccount = registerCash;
   let targetAccount = resolvedCategory;
@@ -382,3 +384,158 @@ export function buildTransactionPayloadFromDraft(
     createdBy: 'User',
   };
 }
+
+export interface MasterSheetRow {
+  rowKey: string;
+  existingId?: string;
+  date: string;
+  register: Transaction['register'];
+  type: TransactionType;
+  category: string;
+  description: string;
+  supplierOrRef: string;
+  amount: string;
+  vatAmount: string;
+  status: 'posted' | 'reversed';
+}
+
+export function transactionToMasterRow(tx: Transaction): MasterSheetRow {
+  return {
+    rowKey: `tx:${tx.id}`,
+    existingId: tx.id,
+    date: tx.date || new Date().toISOString().split('T')[0],
+    register: tx.register || 'supermarket',
+    type: tx.type || 'expense',
+    category: tx.category || 'General Expenses',
+    description: tx.description || '',
+    supplierOrRef: tx.supplierName || tx.referenceId || '',
+    amount: String(Number(tx.amount) || 0),
+    vatAmount: String(Number(tx.vatAmount) || 0),
+    status: tx.status === 'reversed' ? 'reversed' : 'posted',
+  };
+}
+
+export function isMasterRowModified(orig: Transaction, edited: MasterSheetRow): boolean {
+  if (orig.status === 'reversed') return false;
+  const origAmt = Math.round((Number(orig.amount) || 0) * 100) / 100;
+  const editAmt = parseFlexibleAmount(edited.amount);
+  const origVat = Math.round((Number(orig.vatAmount) || 0) * 100) / 100;
+  const editVat = Math.max(0, parseFlexibleAmount(edited.vatAmount));
+  const origRef = (orig.supplierName || orig.referenceId || '').trim();
+  const editRef = edited.supplierOrRef.trim();
+
+  return (
+    orig.date !== edited.date.trim() ||
+    orig.register !== edited.register ||
+    orig.type !== edited.type ||
+    (orig.category || '').trim() !== edited.category.trim() ||
+    (orig.description || '').trim() !== edited.description.trim() ||
+    origRef !== editRef ||
+    Math.abs(origAmt - editAmt) >= 0.005 ||
+    Math.abs(origVat - editVat) >= 0.005
+  );
+}
+
+export function buildMasterSheetUpdatePatch(
+  orig: Transaction,
+  edited: MasterSheetRow
+): Partial<Transaction> {
+  const amount = parseFlexibleAmount(edited.amount);
+  const available = CATEGORY_OPTIONS_BY_TYPE[edited.type] || CATEGORY_OPTIONS_BY_TYPE.expense;
+  const category = (edited.category.trim() || available[0] || 'General Expenses').slice(0, 120);
+  const description = (edited.description.trim() || `${category} entry`).slice(0, 300);
+  const rawVat = Math.max(0, parseFlexibleAmount(edited.vatAmount));
+  const vatAmount = Math.min(Math.max(0, amount), rawVat);
+  const baseAmt = amount - vatAmount;
+  const vatPercentage =
+    vatAmount > 0 && baseAmt > 0
+      ? Math.min(100, Math.max(0, Math.round((vatAmount / baseAmt) * 10000) / 100))
+      : vatAmount > 0 && amount > 0
+        ? Math.min(100, Math.max(0, Math.round((vatAmount / amount) * 10000) / 100))
+        : 0;
+
+  const { sourceAccount, targetAccount } = resolveDoubleEntryAccounts(
+    edited.register,
+    edited.type,
+    category,
+    edited.register === orig.register ? orig.sourceAccount : undefined
+  );
+
+  const refClean = edited.supplierOrRef.trim();
+  const patch: Partial<Transaction> = {
+    date: edited.date.trim(),
+    register: edited.register,
+    type: edited.type,
+    category,
+    description,
+    sourceAccount,
+    targetAccount,
+    amount,
+    totalPaid: amount,
+    vatStatus: vatAmount > 0 ? 'included' : 'no_vat',
+    vatPercentage,
+    vatAmount,
+  };
+
+  if (orig.supplierName !== undefined || edited.register === 'bank_payment') {
+    patch.supplierName = refClean.slice(0, 120);
+  } else if (orig.referenceId !== undefined) {
+    patch.referenceId = refClean.slice(0, 80);
+  } else if (refClean) {
+    patch.supplierName = refClean.slice(0, 120);
+  }
+
+  return patch;
+}
+
+export function buildMasterSheetCreatePayload(
+  row: MasterSheetRow,
+  id: string
+): Partial<Transaction> {
+  const amount = parseFlexibleAmount(row.amount);
+  const available = CATEGORY_OPTIONS_BY_TYPE[row.type] || CATEGORY_OPTIONS_BY_TYPE.expense;
+  const category = (row.category.trim() || available[0] || 'General Expenses').slice(0, 120);
+  const description = (row.description.trim() || `${category} entry`).slice(0, 300);
+  const rawVat = Math.max(0, parseFlexibleAmount(row.vatAmount));
+  const vatAmount = Math.min(Math.max(0, amount), rawVat);
+  const baseAmt = amount - vatAmount;
+  const vatPercentage =
+    vatAmount > 0 && baseAmt > 0
+      ? Math.min(100, Math.max(0, Math.round((vatAmount / baseAmt) * 10000) / 100))
+      : vatAmount > 0 && amount > 0
+        ? Math.min(100, Math.max(0, Math.round((vatAmount / amount) * 10000) / 100))
+        : 0;
+
+  const { sourceAccount, targetAccount } = resolveDoubleEntryAccounts(
+    row.register,
+    row.type,
+    category
+  );
+
+  const payload: Partial<Transaction> = {
+    id,
+    timestamp: new Date().toISOString(),
+    date: row.date.trim(),
+    register: row.register,
+    type: row.type,
+    sourceAccount,
+    targetAccount,
+    amount,
+    description,
+    category,
+    vatStatus: vatAmount > 0 ? 'included' : 'no_vat',
+    vatPercentage,
+    vatAmount,
+    totalPaid: amount,
+    status: 'posted',
+    createdBy: 'Master Excel Sheet',
+  };
+
+  const refClean = row.supplierOrRef.trim();
+  if (refClean) {
+    payload.supplierName = refClean.slice(0, 120);
+  }
+
+  return payload;
+}
+

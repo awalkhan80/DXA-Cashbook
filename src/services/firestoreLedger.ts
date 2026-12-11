@@ -964,7 +964,8 @@ export async function applyReconciliationInFirestore(
     toAdd: Partial<Transaction>[];
     toUpdate: { id: string; updatedData: Partial<Transaction> }[];
     toDeleteIds: string[];
-  }
+  },
+  actionLabel = 'excel_reconcile'
 ): Promise<void> {
   await ensureUserAccountDoc(uid);
   const existingRows = await fetchAllUserTransactions(uid);
@@ -996,7 +997,7 @@ export async function applyReconciliationInFirestore(
     ops.push({
       kind: 'update',
       id: txId,
-      data: buildUpdateDocumentPatch(current, upd.updatedData, 'excel_reconcile'),
+      data: buildUpdateDocumentPatch(current, upd.updatedData, actionLabel),
     });
   }
 
