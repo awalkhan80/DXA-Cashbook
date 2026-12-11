@@ -10,6 +10,8 @@ import {
   buildMasterSheetUpdatePatch,
   buildTransactionPayloadFromDraft,
   isMasterRowModified,
+  normalizeIsoDate,
+  parseFlexibleDateCell,
   parsePastedExcelText,
   transactionToMasterRow,
 } from '../src/utils/multiEntryParser';
@@ -339,6 +341,42 @@ test('MasterExcelSheet helpers detect edits accurately and generate Firestore-co
   assert.equal(created.vatPercentage, 5);
   assert.equal(created.supplierName, 'INV-909');
   assert.ok((created.description || '').length <= 300);
+});
+
+test('normalizeIsoDate and parseFlexibleDateCell normalize legacy/Excel dates and reject invalid calendar dates', () => {
+  assert.equal(normalizeIsoDate('2026-12-10T18:30:00.000Z'), '2026-12-10');
+  assert.equal(normalizeIsoDate('2026/12/10'), '2026-12-10');
+  assert.equal(normalizeIsoDate('10/12/2026'), '2026-12-10');
+  assert.equal(normalizeIsoDate('12/25/2026'), '2026-12-25');
+  assert.equal(normalizeIsoDate('10-Dec-26'), '2026-12-10');
+  assert.equal(normalizeIsoDate('10 Dec 2026'), '2026-12-10');
+  assert.equal(normalizeIsoDate('46366'), '2026-12-10');
+  assert.equal(normalizeIsoDate('2026-02-30'), null);
+  assert.equal(normalizeIsoDate(''), null);
+
+  assert.equal(parseFlexibleDateCell('', '2026-12-10'), '2026-12-10');
+  assert.equal(parseFlexibleDateCell('invalid-date', '2026-12-10'), '2026-12-10');
+
+  const legacyTx: Transaction = {
+    ...INITIAL_TRANSACTIONS[0],
+    id: 'legacy_dt',
+    date: '08-Dec-26',
+    register: 'ticket_counter',
+    type: 'expense',
+    amount: 45,
+    description: 'Legacy format entry',
+    status: 'posted',
+  };
+
+  const row = transactionToMasterRow(legacyTx);
+  assert.equal(row.date, '2026-12-08');
+  assert.equal(isMasterRowModified(legacyTx, row), false);
+
+  const edited = { ...row, amount: '55', date: '' };
+  assert.equal(isMasterRowModified(legacyTx, edited), true);
+  const patch = buildMasterSheetUpdatePatch(legacyTx, edited);
+  assert.match(String(patch.date), /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(patch.date, '2026-12-08');
 });
 
 

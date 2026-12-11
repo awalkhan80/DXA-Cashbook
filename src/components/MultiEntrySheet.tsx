@@ -12,7 +12,10 @@ import {
   buildTransactionPayloadFromDraft,
   createEmptyDraftRow,
   createRowKey,
+  getTodayIsoDate,
+  normalizeIsoDate,
   parseFlexibleAmount,
+  parseFlexibleDateCell,
   parsePastedExcelText,
 } from '../utils/multiEntryParser';
 import { createClientRequestId } from '../services/firestoreLedger';
@@ -64,7 +67,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
   onClose,
   onRegisterDiscardHandler,
 }) => {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayIsoDate();
 
   const [defaultDate, setDefaultDate] = useState(todayStr);
   const [sheetRegister, setSheetRegister] = useState<EntryRegister>(defaultRegister);
@@ -76,7 +79,10 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
       if (raw) {
         const parsed = JSON.parse(raw) as { rows?: MultiEntryDraftRow[] };
         if (Array.isArray(parsed?.rows) && parsed.rows.length > 0) {
-          return parsed.rows;
+          return parsed.rows.map((r) => ({
+            ...r,
+            date: parseFlexibleDateCell(r.date, todayStr),
+          }));
         }
       }
     } catch {
@@ -125,16 +131,16 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
   );
 
   const rowErrors = useMemo(() => {
-    const errors: Record<string, string> = {};
+    const errors: Record<string, { col: GridColField; message: string }> = {};
     for (const r of rows) {
       if (isRowCompletelyBlank(r)) continue;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(r.date || '').trim())) {
-        errors[r.rowKey] = 'Valid date required';
+      if (!normalizeIsoDate(r.date)) {
+        errors[r.rowKey] = { col: 'date', message: 'Date must be YYYY-MM-DD' };
         continue;
       }
       const amt = parseFlexibleAmount(r.amount);
       if (!Number.isFinite(amt) || amt <= 0) {
-        errors[r.rowKey] = 'Amount must be > 0';
+        errors[r.rowKey] = { col: 'amount', message: 'Amount must be > 0' };
         continue;
       }
     }
@@ -249,6 +255,13 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
     setRows((prev) =>
       prev.map((r) => {
         if (r.rowKey !== rowKey) return r;
+        if (field === 'date') {
+          const normalized = normalizeIsoDate(value);
+          return {
+            ...r,
+            date: normalized || normalizeIsoDate(r.date) || defaultDate || todayStr,
+          };
+        }
         if (field === 'type') {
           const nextType = value as TransactionType;
           const nextCats = CATEGORY_OPTIONS_BY_TYPE[nextType] || CATEGORY_OPTIONS_BY_TYPE.expense;
@@ -263,6 +276,24 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
         return { ...r, [field]: value };
       })
     );
+  };
+
+  const handleDateCellPaste = (
+    e: React.ClipboardEvent<HTMLInputElement>,
+    rowKey: string,
+    rowIndex: number
+  ) => {
+    const text = e.clipboardData.getData('text/plain');
+    if (!text) return;
+    if (text.includes('\t') || text.includes('\n')) {
+      handleCellPaste(e, rowIndex);
+      return;
+    }
+    const parsedSingle = normalizeIsoDate(text);
+    if (parsedSingle) {
+      e.preventDefault();
+      updateRowField(rowKey, 'date', parsedSingle);
+    }
   };
 
   const handleAddRows = (count: number) => {
@@ -424,8 +455,11 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
     if (firstBadEntry) {
       const badRowIdx = rows.findIndex((r) => r.rowKey === firstBadEntry[0]);
       setValidationError(
-        `Row ${badRowIdx + 1}: ${firstBadEntry[1]}. Fix the highlighted row or remove it.`
+        `Row ${badRowIdx + 1}: ${firstBadEntry[1].message}. Fix the highlighted cell or remove the row.`
       );
+      if (badRowIdx >= 0) {
+        focusCell(badRowIdx, firstBadEntry[1].col, rows);
+      }
       return;
     }
 
@@ -480,7 +514,9 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
               <input
                 type="date"
                 value={defaultDate}
-                onChange={(e) => setDefaultDate(e.target.value)}
+                onChange={(e) =>
+                  setDefaultDate(normalizeIsoDate(e.target.value) || defaultDate || todayStr)
+                }
                 className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-medium text-slate-800 focus:outline-none focus:border-emerald-500 tabular-nums"
               />
             </div>
@@ -616,10 +652,10 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                   >
                     <td
                       className="border-b border-r border-slate-200 px-2 py-1 text-center font-mono text-[11px] text-slate-500 select-none bg-slate-50/80 tabular-nums"
-                      title={err || undefined}
+                      title={err?.message || undefined}
                     >
                       {err ? (
-                        <span className="text-rose-600 font-bold" title={err}>
+                        <span className="text-rose-600 font-bold" title={err.message}>
                           !
                         </span>
                       ) : (
@@ -632,11 +668,15 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                         ref={setCellRef(row.rowKey, 'date')}
                         type="date"
                         aria-label={`Row ${rowIndex + 1} date`}
-                        value={row.date}
+                        value={normalizeIsoDate(row.date) || row.date}
                         onChange={(e) => updateRowField(row.rowKey, 'date', e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'date')}
-                        onPaste={(e) => handleCellPaste(e, rowIndex)}
-                        className="w-full h-9 px-2 bg-transparent text-xs font-mono text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 tabular-nums"
+                        onPaste={(e) => handleDateCellPaste(e, row.rowKey, rowIndex)}
+                        className={`w-full h-9 px-2 text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 tabular-nums ${
+                          err?.col === 'date'
+                            ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
+                            : 'bg-transparent text-slate-800'
+                        }`}
                       />
                     </td>
 
@@ -726,8 +766,12 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                         onChange={(e) => updateRowField(row.rowKey, 'amount', e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'amount')}
                         onPaste={(e) => handleCellPaste(e, rowIndex)}
-                        className={`w-full h-9 px-2.5 bg-transparent text-right text-xs font-mono font-semibold focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 tabular-nums ${
-                          err ? 'text-rose-700' : isCashIn ? 'text-emerald-700' : 'text-slate-900'
+                        className={`w-full h-9 px-2.5 text-right text-xs font-mono font-semibold focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 tabular-nums ${
+                          err?.col === 'amount'
+                            ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
+                            : isCashIn
+                              ? 'bg-transparent text-emerald-700'
+                              : 'bg-transparent text-slate-900'
                         }`}
                       />
                     </td>

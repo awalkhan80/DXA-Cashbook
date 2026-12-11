@@ -128,52 +128,114 @@ export function parseFlexibleAmount(raw: string): number {
   return Math.round(num * 100) / 100;
 }
 
+function isValidCalendarYMD(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    return false;
+  }
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+function formatYMD(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  return formatYMD(now.getFullYear(), now.getMonth() + 1, now.getDate());
+}
+
+export function normalizeIsoDate(raw: unknown): string | null {
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return null;
+    const y = raw.getFullYear();
+    const m = raw.getMonth() + 1;
+    const d = raw.getDate();
+    return isValidCalendarYMD(y, m, d) ? formatYMD(y, m, d) : null;
+  }
+
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+
+  // 1. YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD (with optional ISO time suffix like T00:00:00Z)
+  const isoPrefix = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/.exec(s);
+  if (isoPrefix) {
+    const y = Number(isoPrefix[1]);
+    const m = Number(isoPrefix[2]);
+    const d = Number(isoPrefix[3]);
+    return isValidCalendarYMD(y, m, d) ? formatYMD(y, m, d) : null;
+  }
+
+  // 2. DD-MMM-YY(YY), DD MMM YY(YY), DD/MMM/YY(YY)
+  const dMonY = /^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/,]+(\d{2,4})$/.exec(s);
+  if (dMonY) {
+    const monStr = MONTH_MAP[dMonY[2].slice(0, 3).toLowerCase()];
+    if (monStr) {
+      const y = dMonY[3].length === 2 ? Number(`20${dMonY[3]}`) : Number(dMonY[3]);
+      const m = Number(monStr);
+      const d = Number(dMonY[1]);
+      return isValidCalendarYMD(y, m, d) ? formatYMD(y, m, d) : null;
+    }
+  }
+
+  // 3. DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY or MM/DD/YYYY (when middle > 12)
+  const slashOrDash = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(s);
+  if (slashOrDash) {
+    const p1 = Number(slashOrDash[1]);
+    const p2 = Number(slashOrDash[2]);
+    const y =
+      slashOrDash[3].length === 2 ? Number(`20${slashOrDash[3]}`) : Number(slashOrDash[3]);
+    const day = p2 > 12 ? p2 : p1;
+    const month = p2 > 12 ? p1 : p2;
+    return isValidCalendarYMD(y, month, day) ? formatYMD(y, month, day) : null;
+  }
+
+  // 4. Excel serial date number (e.g. 46366 -> 2026-12-10)
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial >= 20000 && serial <= 70000) {
+      const excelEpochUtc = Date.UTC(1899, 11, 30);
+      const dt = new Date(excelEpochUtc + serial * 86400000);
+      const y = dt.getUTCFullYear();
+      const m = dt.getUTCMonth() + 1;
+      const d = dt.getUTCDate();
+      if (isValidCalendarYMD(y, m, d)) return formatYMD(y, m, d);
+    }
+  }
+
+  // 5. Month-name strings (e.g. "Dec 10, 2026")
+  if (/[A-Za-z]{3}/.test(s)) {
+    const parsed = new Date(s);
+    if (!Number.isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      const m = parsed.getMonth() + 1;
+      const d = parsed.getDate();
+      if (isValidCalendarYMD(y, m, d)) return formatYMD(y, m, d);
+    }
+  }
+
+  return null;
+}
+
 export function isLikelyDateCell(raw: string): boolean {
   const s = String(raw || '').trim();
   if (!s) return false;
-  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(s)) return true;
-  if (/^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(s)) return true;
-  if (/^\d{1,2}-[A-Za-z]{3}-\d{2,4}$/.test(s)) return true;
+  if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T\s].*)?$/.test(s)) return true;
+  if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/.test(s)) return true;
+  if (/^\d{1,2}[-\s/][A-Za-z]{3,9}[-\s/,]+\d{2,4}$/.test(s)) return true;
   return false;
 }
 
 export function parseFlexibleDateCell(raw: string, fallbackDate: string): string {
-  const s = String(raw || '').trim();
-  if (!s) return fallbackDate;
-
-  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
-  if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
-  }
-
-  const dMonYMatch = /^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/.exec(s);
-  if (dMonYMatch) {
-    const mon = MONTH_MAP[dMonYMatch[2].toLowerCase()];
-    if (mon) {
-      const year = dMonYMatch[3].length === 2 ? `20${dMonYMatch[3]}` : dMonYMatch[3];
-      return `${year}-${mon}-${dMonYMatch[1].padStart(2, '0')}`;
-    }
-  }
-
-  const slashOrDash = /^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/.exec(s);
-  if (slashOrDash) {
-    const p1 = Number(slashOrDash[1]);
-    const p2 = Number(slashOrDash[2]);
-    const rawYear = slashOrDash[3].length === 2 ? `20${slashOrDash[3]}` : slashOrDash[3];
-    // Prefer DD/MM/YYYY unless second part > 12 (MM/DD/YYYY)
-    const day = p2 > 12 ? p2 : p1;
-    const month = p2 > 12 ? p1 : p2;
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${rawYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    }
-  }
-
-  const parsed = new Date(s);
-  if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().split('T')[0];
-  }
-
-  return fallbackDate;
+  const safeFallback = normalizeIsoDate(fallbackDate) || getTodayIsoDate();
+  return normalizeIsoDate(raw) || safeFallback;
 }
 
 export function parseRegisterCell(raw: string, fallback: EntryRegister): EntryRegister {
@@ -369,7 +431,7 @@ export function buildTransactionPayloadFromDraft(
   );
 
   return {
-    date: row.date,
+    date: parseFlexibleDateCell(row.date, getTodayIsoDate()),
     register: row.register,
     type: row.type,
     sourceAccount,
@@ -403,7 +465,7 @@ export function transactionToMasterRow(tx: Transaction): MasterSheetRow {
   return {
     rowKey: `tx:${tx.id}`,
     existingId: tx.id,
-    date: tx.date || new Date().toISOString().split('T')[0],
+    date: parseFlexibleDateCell(tx.date, getTodayIsoDate()),
     register: tx.register || 'supermarket',
     type: tx.type || 'expense',
     category: tx.category || 'General Expenses',
@@ -417,6 +479,8 @@ export function transactionToMasterRow(tx: Transaction): MasterSheetRow {
 
 export function isMasterRowModified(orig: Transaction, edited: MasterSheetRow): boolean {
   if (orig.status === 'reversed') return false;
+  const origDate = normalizeIsoDate(orig.date) || String(orig.date || '').trim();
+  const editDate = normalizeIsoDate(edited.date) || String(edited.date || '').trim();
   const origAmt = Math.round((Number(orig.amount) || 0) * 100) / 100;
   const editAmt = parseFlexibleAmount(edited.amount);
   const origVat = Math.round((Number(orig.vatAmount) || 0) * 100) / 100;
@@ -425,7 +489,7 @@ export function isMasterRowModified(orig: Transaction, edited: MasterSheetRow): 
   const editRef = edited.supplierOrRef.trim();
 
   return (
-    orig.date !== edited.date.trim() ||
+    origDate !== editDate ||
     orig.register !== edited.register ||
     orig.type !== edited.type ||
     (orig.category || '').trim() !== edited.category.trim() ||
@@ -462,8 +526,9 @@ export function buildMasterSheetUpdatePatch(
   );
 
   const refClean = edited.supplierOrRef.trim();
+  const normalizedOrigDate = parseFlexibleDateCell(orig.date, getTodayIsoDate());
   const patch: Partial<Transaction> = {
-    date: edited.date.trim(),
+    date: parseFlexibleDateCell(edited.date, normalizedOrigDate),
     register: edited.register,
     type: edited.type,
     category,
@@ -515,7 +580,7 @@ export function buildMasterSheetCreatePayload(
   const payload: Partial<Transaction> = {
     id,
     timestamp: new Date().toISOString(),
-    date: row.date.trim(),
+    date: parseFlexibleDateCell(row.date, getTodayIsoDate()),
     register: row.register,
     type: row.type,
     sourceAccount,

@@ -7,8 +7,11 @@ import {
   buildMasterSheetCreatePayload,
   buildMasterSheetUpdatePatch,
   createRowKey,
+  getTodayIsoDate,
   isMasterRowModified,
+  normalizeIsoDate,
   parseFlexibleAmount,
+  parseFlexibleDateCell,
   parsePastedExcelText,
   transactionToMasterRow,
 } from '../utils/multiEntryParser';
@@ -92,7 +95,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
   onApplyMasterSheetChanges,
   isCloudBusy = false,
 }) => {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayIsoDate();
 
   const [moduleFilter, setModuleFilter] = useState<ModuleTab>('all');
   const [flowFilter, setFlowFilter] = useState<DashboardFlowFilter>('all');
@@ -263,35 +266,35 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
     const activeNewRows = newRows.filter((r) => !isNewMasterRowBlank(r));
     const deleteIdsList = Array.from(deletedIds).filter((id) => txById.has(id));
 
-    const rowErrors: Record<string, string> = {};
+    const rowErrors: Record<string, { col: SheetColKey; message: string }> = {};
     for (const r of activeNewRows) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date.trim())) {
-        rowErrors[r.rowKey] = 'Date must be YYYY-MM-DD';
+      if (!normalizeIsoDate(r.date)) {
+        rowErrors[r.rowKey] = { col: 'date', message: 'Date must be YYYY-MM-DD' };
         continue;
       }
       const amt = parseFlexibleAmount(r.amount);
       if (!Number.isFinite(amt) || amt <= 0) {
-        rowErrors[r.rowKey] = 'Amount must be > 0';
+        rowErrors[r.rowKey] = { col: 'amount', message: 'Amount must be > 0' };
         continue;
       }
       const vat = parseFlexibleAmount(r.vatAmount);
       if (vat < 0 || vat > amt) {
-        rowErrors[r.rowKey] = 'VAT must be between 0 and Amount';
+        rowErrors[r.rowKey] = { col: 'vatAmount', message: 'VAT must be between 0 and Amount' };
       }
     }
     for (const { row } of editedEntries) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date.trim())) {
-        rowErrors[row.rowKey] = 'Date must be YYYY-MM-DD';
+      if (!normalizeIsoDate(row.date)) {
+        rowErrors[row.rowKey] = { col: 'date', message: 'Date must be YYYY-MM-DD' };
         continue;
       }
       const amt = parseFlexibleAmount(row.amount);
       if (!Number.isFinite(amt) || amt <= 0) {
-        rowErrors[row.rowKey] = 'Amount must be > 0';
+        rowErrors[row.rowKey] = { col: 'amount', message: 'Amount must be > 0' };
         continue;
       }
       const vat = parseFlexibleAmount(row.vatAmount);
       if (vat < 0 || vat > amt) {
-        rowErrors[row.rowKey] = 'VAT must be between 0 and Amount';
+        rowErrors[row.rowKey] = { col: 'vatAmount', message: 'VAT must be between 0 and Amount' };
       }
     }
 
@@ -337,7 +340,18 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
     setSaveError(null);
     setSaveSuccessNotice(null);
 
+    const safeFallbackDate = entry.tx
+      ? parseFlexibleDateCell(entry.tx.date, todayStr)
+      : todayStr;
+
     const applyFieldPatch = (row: MasterSheetRow): MasterSheetRow => {
+      if (field === 'date') {
+        const normalized = normalizeIsoDate(value);
+        return {
+          ...row,
+          date: normalized || normalizeIsoDate(row.date) || safeFallbackDate,
+        };
+      }
       if (field === 'type') {
         const nextType = value as TransactionType;
         const nextCats = CATEGORY_OPTIONS_BY_TYPE[nextType] || CATEGORY_OPTIONS_BY_TYPE.expense;
@@ -372,6 +386,32 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
       }
       return { ...prev, [tx.id]: updated };
     });
+  };
+
+  const handleDateBlur = (entry: (typeof displayedEntries)[number]) => {
+    const safeFallbackDate = entry.tx
+      ? parseFlexibleDateCell(entry.tx.date, todayStr)
+      : todayStr;
+    if (!normalizeIsoDate(entry.row.date)) {
+      updateCell(entry, 'date', safeFallbackDate);
+    }
+  };
+
+  const handleDateCellPaste = (
+    e: React.ClipboardEvent<HTMLInputElement>,
+    entry: (typeof displayedEntries)[number]
+  ) => {
+    const text = e.clipboardData.getData('text/plain');
+    if (!text) return;
+    if (text.includes('\t') || text.includes('\n')) {
+      handleCellPaste(e);
+      return;
+    }
+    const parsedSingle = normalizeIsoDate(text);
+    if (parsedSingle) {
+      e.preventDefault();
+      updateCell(entry, 'date', parsedSingle);
+    }
   };
 
   const handleAddNewRows = (count: number) => {
@@ -512,7 +552,30 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
 
     const firstErrEntry = Object.entries(diffSummary.rowErrors)[0];
     if (firstErrEntry) {
-      setValidationError(`Fix invalid cell (${firstErrEntry[1]}) highlighted in red before saving.`);
+      const [errRowKey, errInfo] = firstErrEntry;
+      const badDisplayedIdx = displayedEntries.findIndex((item) => item.row.rowKey === errRowKey);
+      const badFilteredIdx = filteredEntries.findIndex((item) => item.row.rowKey === errRowKey);
+      const badProjected = allProjectedRows.find((item) => item.row.rowKey === errRowKey);
+      const descSnippet = badProjected?.row.description.trim();
+      const rowNumText =
+        badFilteredIdx >= 0 ? `Row #${badFilteredIdx + 1}` : descSnippet ? `Entry` : 'Highlighted row';
+      const detailLabel = descSnippet ? ` ("${descSnippet.slice(0, 32)}")` : '';
+      setValidationError(
+        `Fix ${rowNumText}${detailLabel}: ${errInfo.message}.`
+      );
+      if (badFilteredIdx >= visibleLimit) {
+        setVisibleLimit(badFilteredIdx + 25);
+      } else if (badFilteredIdx < 0) {
+        setModuleFilter('all');
+        setFlowFilter('all');
+        setStartDate('');
+        setEndDate('');
+        setSearchTerm('');
+        setShowChangedOnly(true);
+      }
+      if (badDisplayedIdx >= 0) {
+        focusRowCell(badDisplayedIdx, errInfo.col);
+      }
       return;
     }
 
@@ -890,12 +953,12 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                     <tr key={r.rowKey} className={rowBg}>
                       <td
                         className="border-b border-r border-slate-200 px-2 py-1 text-center font-mono text-[11px] bg-slate-50/80 select-none whitespace-nowrap tabular-nums"
-                        title={rowError || undefined}
+                        title={rowError?.message || undefined}
                       >
                         <div className="flex items-center justify-center gap-1">
                           <span className="text-slate-400">{idx + 1}</span>
                           {rowError ? (
-                            <span className="text-rose-600 font-bold" title={rowError}>
+                            <span className="text-rose-600 font-bold" title={rowError.message}>
                               Err
                             </span>
                           ) : entry.isDeleted ? (
@@ -917,11 +980,16 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           ref={setCellRef(r.rowKey, 'date')}
                           type="date"
                           disabled={isLocked}
-                          value={r.date}
+                          value={normalizeIsoDate(r.date) || r.date}
                           onChange={(e) => updateCell(entry, 'date', e.target.value)}
+                          onBlur={() => handleDateBlur(entry)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'date')}
-                          onPaste={handleCellPaste}
-                          className="w-full h-9 px-2 bg-transparent text-xs font-mono text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums"
+                          onPaste={(e) => handleDateCellPaste(e, entry)}
+                          className={`w-full h-9 px-2 text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums ${
+                            rowError?.col === 'date'
+                              ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
+                              : 'bg-transparent text-slate-800'
+                          }`}
                         />
                       </td>
 
@@ -1034,12 +1102,12 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           onChange={(e) => updateCell(entry, 'amount', e.target.value)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'amount')}
                           onPaste={handleCellPaste}
-                          className={`w-full h-9 px-2 bg-transparent text-right text-xs font-mono font-bold focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums ${
-                            rowError
-                              ? 'text-rose-700'
+                          className={`w-full h-9 px-2 text-right text-xs font-mono font-bold focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums ${
+                            rowError?.col === 'amount'
+                              ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
                               : isIn
-                                ? 'text-emerald-700'
-                                : 'text-slate-900'
+                                ? 'bg-transparent text-emerald-700'
+                                : 'bg-transparent text-slate-900'
                           }`}
                         />
                       </td>
@@ -1056,7 +1124,11 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           value={r.vatAmount}
                           onChange={(e) => updateCell(entry, 'vatAmount', e.target.value)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'vatAmount')}
-                          className="w-full h-9 px-2 bg-transparent text-right text-xs font-mono text-slate-700 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums"
+                          className={`w-full h-9 px-2 text-right text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums ${
+                            rowError?.col === 'vatAmount'
+                              ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
+                              : 'bg-transparent text-slate-700'
+                          }`}
                         />
                       </td>
 
