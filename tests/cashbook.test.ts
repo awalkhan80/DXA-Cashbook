@@ -13,6 +13,7 @@ import {
   normalizeIsoDate,
   parseFlexibleDateCell,
   parsePastedExcelText,
+  sortTransactionsByDate,
   transactionToMasterRow,
 } from '../src/utils/multiEntryParser';
 import {
@@ -377,6 +378,22 @@ test('normalizeIsoDate and parseFlexibleDateCell normalize legacy/Excel dates an
   const patch = buildMasterSheetUpdatePatch(legacyTx, edited);
   assert.match(String(patch.date), /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(patch.date, '2026-12-08');
+});
+
+test('sortTransactionsByDate sorts strictly in ascending and descending chronological order', () => {
+  const sample: Transaction[] = [
+    { ...INITIAL_TRANSACTIONS[0], id: 'd9', date: '2026-12-09', timestamp: '2026-12-09T10:00:00Z' },
+    { ...INITIAL_TRANSACTIONS[0], id: 'd1b', date: '2026-12-01', timestamp: '2026-12-01T12:00:00Z' },
+    { ...INITIAL_TRANSACTIONS[0], id: 'd5', date: '05-Dec-26', timestamp: '2026-12-05T09:00:00Z' },
+    { ...INITIAL_TRANSACTIONS[0], id: 'd1a', date: '2026-12-01', timestamp: '2026-12-01T08:00:00Z' },
+    { ...INITIAL_TRANSACTIONS[0], id: 'n30', date: '2026-11-30', timestamp: '2026-11-30T09:00:00Z' },
+  ];
+
+  const asc = sortTransactionsByDate(sample, 'asc').map((t) => t.id);
+  assert.deepEqual(asc, ['n30', 'd1a', 'd1b', 'd5', 'd9']);
+
+  const desc = sortTransactionsByDate(sample, 'desc').map((t) => t.id);
+  assert.deepEqual(desc, ['d9', 'd5', 'd1b', 'd1a', 'n30']);
 });
 
 

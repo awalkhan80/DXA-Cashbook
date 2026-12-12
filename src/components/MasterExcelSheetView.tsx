@@ -13,6 +13,7 @@ import {
   parseFlexibleAmount,
   parseFlexibleDateCell,
   parsePastedExcelText,
+  sortTransactionsByDate,
   transactionToMasterRow,
 } from '../utils/multiEntryParser';
 import { createClientRequestId, sanitizeFirestoreId } from '../services/firestoreLedger';
@@ -156,21 +157,12 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
     return counts;
   }, [safeTransactions, showReversed]);
 
-  // Unified row projection: [New Rows at Top] + [All Existing DB Rows sorted by Date]
+  // Unified row projection: in Oldest First ('asc'), earliest dates start at Row 1 with new rows at the bottom like Excel; in Newest First ('desc'), new rows sit at the top
   const allProjectedRows = useMemo(() => {
-    const dir = dateSortOrder === 'asc' ? 1 : -1;
-    const existingProjected = safeTransactions
-      .filter((tx) => showReversed || tx.status === 'posted')
-      .slice()
-      .sort((a, b) => {
-        const dateA = parseFlexibleDateCell(a.date, '');
-        const dateB = parseFlexibleDateCell(b.date, '');
-        const dateCmp = dateA.localeCompare(dateB);
-        if (dateCmp !== 0) return dateCmp * dir;
-        const tsCmp = String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
-        if (tsCmp !== 0) return tsCmp * dir;
-        return String(a.id || '').localeCompare(String(b.id || '')) * dir;
-      })
+    const existingFiltered = safeTransactions.filter(
+      (tx) => showReversed || tx.status === 'posted'
+    );
+    const existingProjected = sortTransactionsByDate(existingFiltered, dateSortOrder)
       .map((tx) => {
         const edited = editedById[tx.id];
         const row = edited || transactionToMasterRow(tx);
@@ -193,7 +185,9 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
       isModified: !isNewMasterRowBlank(row),
     }));
 
-    return [...newProjected, ...existingProjected];
+    return dateSortOrder === 'asc'
+      ? [...existingProjected, ...newProjected]
+      : [...newProjected, ...existingProjected];
   }, [safeTransactions, showReversed, dateSortOrder, editedById, deletedIds, newRows]);
 
   // Apply module, flow, date, search, and changed-only filters
@@ -430,10 +424,15 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
 
   const handleAddNewRows = (count: number) => {
     const reg = getDefaultRegisterForNew();
-    setNewRows((prev) => [
-      ...Array.from({ length: count }, () => makeBlankMasterRow(todayStr, reg, 'expense')),
-      ...prev,
-    ]);
+    const added = Array.from({ length: count }, () =>
+      makeBlankMasterRow(todayStr, reg, 'expense')
+    );
+    setNewRows((prev) =>
+      dateSortOrder === 'asc' ? [...prev, ...added] : [...added, ...prev]
+    );
+    if (dateSortOrder === 'asc') {
+      setVisibleLimit((prev) => Math.max(prev, filteredEntries.length + count));
+    }
     setSaveSuccessNotice(null);
   };
 
@@ -967,7 +966,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                 <th className="border-b border-slate-300 px-2 py-2.5 w-24 text-center">Actions</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody key={dateSortOrder}>
               {displayedEntries.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="py-10 text-center text-slate-400 text-sm">

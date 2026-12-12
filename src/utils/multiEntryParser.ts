@@ -604,3 +604,42 @@ export function buildMasterSheetCreatePayload(
   return payload;
 }
 
+export function sortTransactionsByDate(
+  txs: Transaction[],
+  order: 'asc' | 'desc' = 'asc'
+): Transaction[] {
+  const dir = order === 'asc' ? 1 : -1;
+  const toUtcDayMs = (raw: string): number | null => {
+    const iso = normalizeIsoDate(raw);
+    if (!iso) return null;
+    const [y, m, d] = iso.split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+
+  return txs.slice().sort((a, b) => {
+    const msA = toUtcDayMs(a.date);
+    const msB = toUtcDayMs(b.date);
+
+    if (msA !== null && msB !== null) {
+      if (msA !== msB) return (msA - msB) * dir;
+    } else if (msA === null && msB !== null) {
+      return 1; // push invalid/blank dates to bottom in both orders
+    } else if (msA !== null && msB === null) {
+      return -1;
+    } else {
+      const fallbackCmp = String(a.date || '').localeCompare(String(b.date || ''));
+      if (fallbackCmp !== 0) return fallbackCmp * dir;
+    }
+
+    const tsA = Date.parse(String(a.timestamp || ''));
+    const tsB = Date.parse(String(b.timestamp || ''));
+    if (Number.isFinite(tsA) && Number.isFinite(tsB) && tsA !== tsB) {
+      return (tsA - tsB) * dir;
+    }
+
+    const idA = String(a.id || '');
+    const idB = String(b.id || '');
+    if (idA === idB) return 0;
+    return (idA < idB ? -1 : 1) * dir;
+  });
+}
