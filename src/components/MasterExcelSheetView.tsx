@@ -18,7 +18,9 @@ import {
 import { createClientRequestId, sanitizeFirestoreId } from '../services/firestoreLedger';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowDownLeft,
+  ArrowUp,
   ArrowUpRight,
   CheckCircle2,
   ClipboardPaste,
@@ -104,6 +106,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [showReversed, setShowReversed] = useState(false);
   const [showChangedOnly, setShowChangedOnly] = useState(false);
+  const [dateSortOrder, setDateSortOrder] = useState<'asc' | 'desc'>('asc');
   const [visibleLimit, setVisibleLimit] = useState<number>(150);
 
   // Separate dirty tracking maps so background Firestore syncs never wipe live edits
@@ -153,10 +156,21 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
     return counts;
   }, [safeTransactions, showReversed]);
 
-  // Unified row projection: [New Rows at Top] + [All Existing DB Rows]
+  // Unified row projection: [New Rows at Top] + [All Existing DB Rows sorted by Date]
   const allProjectedRows = useMemo(() => {
+    const dir = dateSortOrder === 'asc' ? 1 : -1;
     const existingProjected = safeTransactions
       .filter((tx) => showReversed || tx.status === 'posted')
+      .slice()
+      .sort((a, b) => {
+        const dateA = parseFlexibleDateCell(a.date, '');
+        const dateB = parseFlexibleDateCell(b.date, '');
+        const dateCmp = dateA.localeCompare(dateB);
+        if (dateCmp !== 0) return dateCmp * dir;
+        const tsCmp = String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
+        if (tsCmp !== 0) return tsCmp * dir;
+        return String(a.id || '').localeCompare(String(b.id || '')) * dir;
+      })
       .map((tx) => {
         const edited = editedById[tx.id];
         const row = edited || transactionToMasterRow(tx);
@@ -180,7 +194,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
     }));
 
     return [...newProjected, ...existingProjected];
-  }, [safeTransactions, showReversed, editedById, deletedIds, newRows]);
+  }, [safeTransactions, showReversed, dateSortOrder, editedById, deletedIds, newRows]);
 
   // Apply module, flow, date, search, and changed-only filters
   const filteredEntries = useMemo(() => {
@@ -751,6 +765,25 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                 <ArrowUpRight className="w-3 h-3" /> Cash Out
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setDateSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+              title="Toggle Date sort order"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-xs font-semibold text-slate-800 transition whitespace-nowrap shrink-0"
+            >
+              {dateSortOrder === 'asc' ? (
+                <>
+                  <ArrowUp className="w-3.5 h-3.5 text-emerald-700" />
+                  Date: Oldest First
+                </>
+              ) : (
+                <>
+                  <ArrowDown className="w-3.5 h-3.5 text-slate-700" />
+                  Date: Newest First
+                </>
+              )}
+            </button>
           </div>
         </div>
 
@@ -908,7 +941,21 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
             <thead className="bg-slate-100 sticky top-0 z-20 text-slate-700 font-bold uppercase tracking-wider text-[11px]">
               <tr>
                 <th className="border-b border-r border-slate-300 px-2 py-2.5 w-20 text-center">Row</th>
-                <th className="border-b border-r border-slate-300 px-2.5 py-2.5 w-36 text-left">Date</th>
+                <th className="border-b border-r border-slate-300 px-2.5 py-2.5 w-36 text-left">
+                  <button
+                    type="button"
+                    onClick={() => setDateSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                    className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-950 transition whitespace-nowrap"
+                    title="Click to switch date order"
+                  >
+                    <span>Date</span>
+                    {dateSortOrder === 'asc' ? (
+                      <ArrowUp className="w-3.5 h-3.5 text-emerald-700" />
+                    ) : (
+                      <ArrowDown className="w-3.5 h-3.5 text-slate-600" />
+                    )}
+                  </button>
+                </th>
                 <th className="border-b border-r border-slate-300 px-2.5 py-2.5 w-36 text-left">Module</th>
                 <th className="border-b border-r border-slate-300 px-2.5 py-2.5 w-36 text-left">Type</th>
                 <th className="border-b border-r border-slate-300 px-2.5 py-2.5 w-44 text-left">Category</th>
