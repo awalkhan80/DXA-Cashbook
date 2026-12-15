@@ -26,6 +26,7 @@ import {
   signOut,
 } from '../firebase';
 import {
+  Account,
   JournalEntryLine,
   StaffMember,
   Transaction,
@@ -1193,4 +1194,116 @@ export async function deleteStaffMemberFromFirestore(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ==========================================
+// Chart of Accounts (/users/{userId}/accounts)
+// ==========================================
+
+const VALID_ACCOUNT_TYPES = new Set<Account['type']>([
+  'asset',
+  'liability',
+  'equity',
+  'revenue',
+  'expense',
+]);
+
+export function subscribeToUserAccounts(
+  uid: string,
+  onData: (accounts: Account[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = `users/${uid}/accounts`;
+  const colRef = collection(db, 'users', uid, 'accounts');
+  const q = query(colRef, where('ownerId', '==', uid), limit(300));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows: Account[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const rawType = String(data.type || 'expense') as Account['type'];
+        return {
+          id: sanitizeFirestoreId(String(data.id || d.id), 'acc'),
+          name: sanitizeStr(data.name, 120, 'Account'),
+          type: VALID_ACCOUNT_TYPES.has(rawType) ? rawType : 'expense',
+          register: String(data.register || '').trim().slice(0, 40),
+          active: data.active !== false,
+        };
+      });
+      rows.sort((a, b) => a.name.localeCompare(b.name));
+      onData(rows);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    }
+  );
+}
+
+export async function saveAccountToFirestore(
+  uid: string,
+  account: Account
+): Promise<Account> {
+  const safeId = sanitizeFirestoreId(account.id || createClientRequestId('acc'), 'acc');
+  const path = `users/${uid}/accounts/${safeId}`;
+  const docRef = doc(db, 'users', uid, 'accounts', safeId);
+
+  const safeType: Account['type'] = VALID_ACCOUNT_TYPES.has(account.type)
+    ? account.type
+    : 'expense';
+
+  const safeAccount: Account = {
+    id: safeId,
+    name: sanitizeStr(account.name, 120, 'Account'),
+    type: safeType,
+    register: String(account.register || '').trim().slice(0, 40),
+    active: account.active !== false,
+  };
+
+  try {
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      await updateDoc(docRef, {
+        name: safeAccount.name,
+        type: safeAccount.type,
+        register: safeAccount.register,
+        active: safeAccount.active,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        id: safeId,
+        ownerId: uid,
+        name: safeAccount.name,
+        type: safeAccount.type,
+        register: safeAccount.register,
+        active: safeAccount.active,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return safeAccount;
+  } catch (error) {
+    handleFirestoreError(error, snapSafeOp(account.id), path);
+  }
+}
+
+export async function deleteAccountFromFirestore(
+  uid: string,
+  accountId: string
+): Promise<void> {
+  const safeId = sanitizeFirestoreId(accountId, 'acc');
+  const path = `users/${uid}/accounts/${safeId}`;
+  const docRef = doc(db, 'users', uid, 'accounts', safeId);
+  try {
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 

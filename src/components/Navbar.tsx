@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  BookOpen,
   Building2,
   CheckCircle2,
   ChevronDown,
@@ -114,6 +115,12 @@ const NAV_GROUPS: NavDropdownGroup[] = [
         label: 'Staff Payroll',
         description: 'Staff salaries, advances & owner capital',
         icon: Users,
+      },
+      {
+        id: 'chart_of_accounts',
+        label: 'Chart of Accounts',
+        description: 'Create & edit accounting categories',
+        icon: BookOpen,
       },
       {
         id: 'bank_payments',

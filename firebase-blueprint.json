@@ -272,6 +272,68 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ChartAccount": {
+      "title": "ChartAccount",
+      "description": "User-editable Chart of Accounts entry supporting asset, liability, equity, revenue, and expense accounts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Account identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Account display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "type": {
+          "type": "string",
+          "description": "Standard accounting classification.",
+          "enum": ["asset", "liability", "equity", "revenue", "expense"]
+        },
+        "register": {
+          "type": "string",
+          "description": "Optional register/module association.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether account is active in dropdowns."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "type",
+        "register",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -292,6 +354,12 @@
         "$ref": "#/entities/StaffMember"
       },
       "description": "Staff directory for simple salary and advance payroll owned by the user."
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": {
+        "$ref": "#/entities/ChartAccount"
+      },
+      "description": "Editable Chart of Accounts entries owned by the user."
     }
   }
 }

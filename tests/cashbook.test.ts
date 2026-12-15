@@ -11,6 +11,12 @@ import {
   isPayrollTransaction,
   mergeStaffDirectory,
 } from '../src/data/defaultStaff';
+import {
+  BASE_CHART_OF_ACCOUNTS,
+  getMergedCategoryOptions,
+  isSalaryOrAdvanceCategory,
+  mergeChartOfAccounts,
+} from '../src/data/defaultAccounts';
 import { calculateBalances, filterAndSummarizeCashFlow } from '../src/utils/accountingEngine';
 import {
   buildMasterSheetCreatePayload,
@@ -444,4 +450,39 @@ test('Staff Payroll defaults include all 16 staff and Capital From Owner tracks 
   assert.equal(bal.ownerCapitalPaidTotal, 2500);
 });
 
+test('Chart of Accounts merges custom/edited accounts, updates dropdown categories, and detects Salary/Advance condition', () => {
+  assert.ok(BASE_CHART_OF_ACCOUNTS.some((a) => a.name === 'Capital From Owner'));
+  assert.ok(BASE_CHART_OF_ACCOUNTS.some((a) => a.name === 'Staff Salary'));
+  assert.ok(BASE_CHART_OF_ACCOUNTS.some((a) => a.name === 'Staff Advance'));
 
+  const merged = mergeChartOfAccounts([
+    {
+      id: 'acc_custom_fuel',
+      name: 'Desert Fuel Reserve',
+      type: 'expense',
+      register: 'general',
+      active: true,
+    },
+    {
+      id: 'acc_staff_salary',
+      name: 'Staff Salary (Monthly)',
+      type: 'expense',
+      register: 'general',
+      active: true,
+    },
+  ]);
+
+  assert.ok(merged.some((a) => a.name === 'Desert Fuel Reserve'));
+  assert.ok(merged.some((a) => a.name === 'Staff Salary (Monthly)'));
+
+  const expenseCategories = getMergedCategoryOptions('expense', merged);
+  assert.ok(expenseCategories.includes('Desert Fuel Reserve'));
+  assert.ok(expenseCategories.includes('Staff Salary (Monthly)'));
+
+  assert.equal(isSalaryOrAdvanceCategory('Staff Salary'), true);
+  assert.equal(isSalaryOrAdvanceCategory('Staff Advance'), true);
+  assert.equal(isSalaryOrAdvanceCategory('Staff Salary & Advances'), true);
+  assert.equal(isSalaryOrAdvanceCategory('Staff Salary (Monthly)'), true);
+  assert.equal(isSalaryOrAdvanceCategory('Café Expenses'), false);
+  assert.equal(isSalaryOrAdvanceCategory('Buggy Rent Revenue'), false);
+});

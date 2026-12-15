@@ -75,6 +75,7 @@ export interface Account {
   name: string;
   type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
   register?: string;
+  active?: boolean;
 }
 
 export interface CashReconciliation {

@@ -1,6 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Transaction, TransactionType } from '../types/accounting';
+import { Account, StaffMember, Transaction, TransactionType } from '../types/accounting';
 import { calculateBalances, findDuplicateMatches } from '../utils/accountingEngine';
+import {
+  DEFAULT_DESIGNATION_SUGGESTIONS,
+  DEFAULT_STAFF_LIST,
+} from '../data/defaultStaff';
+import {
+  BASE_CHART_OF_ACCOUNTS,
+  getMergedCategoryOptions,
+  isSalaryOrAdvanceCategory,
+} from '../data/defaultAccounts';
 import {
   CATEGORY_OPTIONS_BY_TYPE,
   EntryRegister,
@@ -8,7 +17,7 @@ import {
 } from '../utils/multiEntryParser';
 import { MultiEntrySheet } from './MultiEntrySheet';
 import { createClientRequestId } from '../services/firestoreLedger';
-import { PlusCircle, AlertTriangle, Edit3, Trash2, X, Loader2, RefreshCw, Table2 } from 'lucide-react';
+import { PlusCircle, AlertTriangle, Edit3, Trash2, X, Loader2, RefreshCw, Table2, Users } from 'lucide-react';
 
 interface AddTransactionModalProps {
   isOpen: boolean;
@@ -28,6 +37,9 @@ interface AddTransactionModalProps {
   ) => Promise<void>;
   onDeleteTransaction?: (id: string, expectedVersion?: number) => Promise<void>;
   transactions: Transaction[];
+  staffMembers?: StaffMember[];
+  chartAccounts?: Account[];
+  onSaveStaffMember?: (member: StaffMember) => Promise<void>;
   editingTransaction?: Transaction | null;
   initialMode?: 'single' | 'multi';
   defaultRegister?: EntryRegister;
@@ -45,17 +57,27 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   onUpdateTransaction,
   onDeleteTransaction,
   transactions,
+  staffMembers = DEFAULT_STAFF_LIST,
+  chartAccounts = BASE_CHART_OF_ACCOUNTS,
+  onSaveStaffMember,
   editingTransaction,
   initialMode = 'single',
   defaultRegister = 'ticket_counter',
 }) => {
+  const activeStaff = useMemo(
+    () => (staffMembers.length > 0 ? staffMembers : DEFAULT_STAFF_LIST).filter((s) => s.active !== false),
+    [staffMembers]
+  );
+
   const [entryMode, setEntryMode] = useState<'single' | 'multi'>(initialMode);
-  const [register, setRegister] = useState<EntryRegister>(defaultRegister);
+  const [register, setRegister] = useState<Transaction['register']>(defaultRegister);
   const [type, setType] = useState<TransactionType>('expense');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState(CATEGORY_OPTIONS_BY_TYPE.expense[0]);
   const [customCategory, setCustomCategory] = useState('');
+  const [selectedStaffId, setSelectedStaffId] = useState<string>(activeStaff[0]?.id || 'staff_01');
+  const [staffDesignation, setStaffDesignation] = useState<string>(activeStaff[0]?.designation || '');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [allowNegative, setAllowNegative] = useState(false);
   const [allowDuplicate, setAllowDuplicate] = useState(false);
@@ -93,7 +115,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
     if (editingTransaction) {
       const txType = editingTransaction.type || 'expense';
-      const validOptions = CATEGORY_OPTIONS_BY_TYPE[txType] || CATEGORY_OPTIONS_BY_TYPE.expense;
+      const validOptions = getMergedCategoryOptions(txType, chartAccounts);
       const existingCat = editingTransaction.category || validOptions[0];
 
       setRegister(
@@ -101,7 +123,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           ? 'ticket_counter'
           : editingTransaction.register === 'bank_payment'
             ? 'bank_payment'
-            : 'supermarket'
+            : editingTransaction.register === 'general'
+              ? 'general'
+              : 'supermarket'
       );
       setType(txType);
       setAmount(
@@ -112,6 +136,17 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setDescription(editingTransaction.description || '');
       setDate(editingTransaction.date || new Date().toISOString().split('T')[0]);
       setAllowNegative(true);
+
+      const matchedStaff = activeStaff.find(
+        (s) => s.name.trim().toLowerCase() === String(editingTransaction.supplierName || '').trim().toLowerCase()
+      );
+      if (matchedStaff) {
+        setSelectedStaffId(matchedStaff.id);
+        setStaffDesignation(editingTransaction.referenceId || matchedStaff.designation || '');
+      } else {
+        setSelectedStaffId(activeStaff[0]?.id || 'staff_01');
+        setStaffDesignation(editingTransaction.referenceId || activeStaff[0]?.designation || '');
+      }
 
       if (validOptions.includes(existingCat)) {
         setCategory(existingCat);
@@ -218,15 +253,18 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
   if (!isOpen) return null;
 
-  const availableCategories = CATEGORY_OPTIONS_BY_TYPE[type] || CATEGORY_OPTIONS_BY_TYPE.expense;
+  const availableCategories = getMergedCategoryOptions(type, chartAccounts);
   const resolvedCategory =
     category === CUSTOM_CATEGORY_VALUE
       ? customCategory.trim() || availableCategories[0]
       : category;
+  const showEmployeeDesignation = isSalaryOrAdvanceCategory(resolvedCategory);
+  const selectedStaff =
+    activeStaff.find((s) => s.id === selectedStaffId) || activeStaff[0] || null;
 
   const handleTypeChange = (newType: TransactionType) => {
     setType(newType);
-    const nextOptions = CATEGORY_OPTIONS_BY_TYPE[newType] || CATEGORY_OPTIONS_BY_TYPE.expense;
+    const nextOptions = getMergedCategoryOptions(newType, chartAccounts);
     setCategory(nextOptions[0]);
     setCustomCategory('');
   };
@@ -257,6 +295,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
   const willBeNegative =
     register !== 'bank_payment' &&
+    register !== 'general' &&
     (type === 'expense' || type === 'shortage' || type === 'transfer') &&
     effectiveCash - numAmount < 0;
 
@@ -308,8 +347,22 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       register,
       type,
       resolvedCategory,
-      editingTransaction?.sourceAccount
+      register === 'general' ? 'Capital From Owner' : editingTransaction?.sourceAccount
     );
+
+    const cleanDesignation = staffDesignation.trim().slice(0, 80);
+    const staffMeta =
+      showEmployeeDesignation && selectedStaff
+        ? {
+            supplierName: selectedStaff.name.slice(0, 120),
+            referenceId: cleanDesignation || undefined,
+          }
+        : {};
+    const autoDescription =
+      description.trim() ||
+      (showEmployeeDesignation && selectedStaff
+        ? `${resolvedCategory} — ${selectedStaff.name}${cleanDesignation ? ` (${cleanDesignation})` : ''}`
+        : `${resolvedCategory} entry`);
 
     submitLockRef.current = true;
     setIsSaving(true);
@@ -322,12 +375,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           sourceAccount: source,
           targetAccount: target,
           amount: numAmount,
-          description: description.trim() || `${resolvedCategory} entry`,
+          description: autoDescription,
           category: resolvedCategory,
           totalPaid: numAmount,
           vatStatus: 'no_vat',
           vatPercentage: 0,
           vatAmount: 0,
+          ...staffMeta,
         });
       } else {
         await onAddTransaction(
@@ -338,13 +392,14 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             sourceAccount: source,
             targetAccount: target,
             amount: numAmount,
-            description: description.trim() || `${resolvedCategory} entry`,
+            description: autoDescription,
             category: resolvedCategory,
             vatStatus: 'no_vat',
             vatPercentage: 0,
             vatAmount: 0,
             totalPaid: numAmount,
             createdBy: 'User',
+            ...staffMeta,
           },
           clientRequestIdRef.current
         );
@@ -353,6 +408,18 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         } catch {
           // Ignore
         }
+      }
+      if (
+        showEmployeeDesignation &&
+        selectedStaff &&
+        onSaveStaffMember &&
+        cleanDesignation &&
+        cleanDesignation !== (selectedStaff.designation || '').trim()
+      ) {
+        await onSaveStaffMember({
+          ...selectedStaff,
+          designation: cleanDesignation,
+        });
       }
       onClose();
     } catch (err) {
@@ -473,15 +540,16 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         <form id="transaction-modal-form" noValidate onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 text-sm">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Cash / Bank Register</label>
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Payment Source / Register</label>
               <select
                 value={register}
-                onChange={(e) => setRegister(e.target.value as 'ticket_counter' | 'supermarket' | 'bank_payment')}
+                onChange={(e) => setRegister(e.target.value as Transaction['register'])}
                 className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
               >
                 <option value="ticket_counter">Ticket Counter Cash</option>
                 <option value="supermarket">Supermarket Cash</option>
                 <option value="bank_payment">Bank Payment (Direct Bank)</option>
+                <option value="general">Capital From Owner</option>
               </select>
             </div>
 
@@ -573,6 +641,57 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               />
             )}
           </div>
+
+          {showEmployeeDesignation && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 uppercase tracking-wider">
+                <Users className="w-4 h-4 text-emerald-600" />
+                Employee Details (Staff Salary / Advance)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Staff Name
+                  </label>
+                  <select
+                    value={selectedStaffId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setSelectedStaffId(id);
+                      const match = activeStaff.find((s) => s.id === id);
+                      setStaffDesignation(match?.designation || '');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:border-emerald-500"
+                  >
+                    {activeStaff.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Designation of Employee
+                  </label>
+                  <input
+                    type="text"
+                    list="modal_employee_designations"
+                    placeholder="e.g. Manager, Driver, Cashier"
+                    value={staffDesignation}
+                    onChange={(e) => setStaffDesignation(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-emerald-500"
+                  />
+                  <datalist id="modal_employee_designations">
+                    {DEFAULT_DESIGNATION_SUGGESTIONS.map((d) => (
+                      <option key={d} value={d} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+            </div>
+          )}
 
           {hasDuplicateAlert && (
             <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-3.5 text-amber-950 text-xs space-y-2">

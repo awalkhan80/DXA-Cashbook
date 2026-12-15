@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertCircle, CheckCircle2, CloudUpload, Loader2, RefreshCw } from 'lucide-react';
 import { auth, onAuthStateChanged } from './firebase';
-import { StaffMember, Transaction } from './types/accounting';
+import { Account, StaffMember, Transaction } from './types/accounting';
 import { generateJournalEntries, exportToExcel } from './utils/accountingEngine';
 import { Navbar, CloudSaveStatus } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
@@ -17,6 +17,7 @@ import { TutorialView } from './components/TutorialView';
 import { AddTransactionModal } from './components/AddTransactionModal';
 import { MasterExcelSheetView, MasterSheetChangesPayload } from './components/MasterExcelSheetView';
 import { PayrollView } from './components/PayrollView';
+import { ChartOfAccountsView } from './components/ChartOfAccountsView';
 import { ExcelImportExportModal } from './components/ExcelImportExportModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { DeviceAuthScreen } from './components/DeviceAuthScreen';
@@ -24,6 +25,7 @@ import { LocalImportModal } from './components/LocalImportModal';
 import { ConflictModal, ConflictState } from './components/ConflictModal';
 import { INITIAL_TRANSACTIONS } from './data/initialTransactions';
 import { mergeStaffDirectory } from './data/defaultStaff';
+import { mergeChartOfAccounts } from './data/defaultAccounts';
 import {
   CloudUserInfo,
   ConflictError,
@@ -33,6 +35,7 @@ import {
   clearRegisterInFirestore,
   createClientRequestId,
   createTransactionInFirestore,
+  deleteAccountFromFirestore,
   deleteStaffMemberFromFirestore,
   deleteTransactionInFirestore,
   ensureUserAccountDoc,
@@ -42,8 +45,10 @@ import {
   isConnectivityOrTransientError,
   reverseTransactionInFirestore,
   sanitizeFirestoreId,
+  saveAccountToFirestore,
   saveStaffMemberToFirestore,
   signOutFromGoogle,
+  subscribeToUserAccounts,
   subscribeToUserStaff,
   subscribeToUserTransactions,
   updateTransactionInFirestore,
@@ -130,6 +135,13 @@ export default function App() {
   const staffMembers = useMemo(
     () => mergeStaffDirectory(savedStaff),
     [savedStaff]
+  );
+
+  // Chart of Accounts (default accounts merged with saved/edited Firestore accounts)
+  const [savedAccounts, setSavedAccounts] = useState<Account[]>([]);
+  const chartAccounts = useMemo(
+    () => mergeChartOfAccounts(savedAccounts),
+    [savedAccounts]
   );
 
   const pendingSyncCount = useMemo(() => {
@@ -219,6 +231,7 @@ export default function App() {
     let cancelled = false;
     let unsubscribeSnapshot: (() => void) | null = null;
     let unsubscribeStaff: (() => void) | null = null;
+    let unsubscribeAccounts: (() => void) | null = null;
 
     void (async () => {
       try {
@@ -253,6 +266,17 @@ export default function App() {
             // Gracefully keep preloaded default staff list if rules deploy is pending
           }
         );
+
+        unsubscribeAccounts = subscribeToUserAccounts(
+          uid,
+          (rows) => {
+            if (cancelled) return;
+            setSavedAccounts(rows);
+          },
+          () => {
+            // Gracefully keep default chart of accounts if rules deploy is pending
+          }
+        );
       } catch (err) {
         if (cancelled) return;
         if (isConnectivityOrTransientError(err)) {
@@ -273,8 +297,57 @@ export default function App() {
       if (unsubscribeStaff) {
         unsubscribeStaff();
       }
+      if (unsubscribeAccounts) {
+        unsubscribeAccounts();
+      }
     };
   }, [authReady, uid]);
+
+  const handleSaveAccount = useCallback(
+    async (account: Account) => {
+      setSavedAccounts((prev) => {
+        const next = prev.filter((a) => a.id !== account.id);
+        return [...next, account];
+      });
+      if (!uid) return;
+      try {
+        await saveAccountToFirestore(uid, account);
+      } catch (err) {
+        if (!isConnectivityOrTransientError(err)) {
+          setSaveErrorBanner(formatReadableFirestoreError(err));
+        }
+      }
+    },
+    [uid]
+  );
+
+  const handleDeleteAccount = useCallback(
+    async (accountId: string) => {
+      setSavedAccounts((prev) => {
+        const exists = prev.find((a) => a.id === accountId);
+        if (exists) {
+          return prev.map((a) => (a.id === accountId ? { ...a, active: false } : a));
+        }
+        const defaultMatch = mergeChartOfAccounts(prev).find((a) => a.id === accountId);
+        if (!defaultMatch) return prev;
+        return [...prev, { ...defaultMatch, active: false }];
+      });
+      if (!uid) return;
+      try {
+        const existing = mergeChartOfAccounts(savedAccounts).find((a) => a.id === accountId);
+        if (existing) {
+          await saveAccountToFirestore(uid, { ...existing, active: false });
+        } else {
+          await deleteAccountFromFirestore(uid, accountId);
+        }
+      } catch (err) {
+        if (!isConnectivityOrTransientError(err)) {
+          setSaveErrorBanner(formatReadableFirestoreError(err));
+        }
+      }
+    },
+    [uid, savedAccounts]
+  );
 
   const handleSaveStaffMember = useCallback(
     async (member: StaffMember) => {
@@ -1385,6 +1458,15 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'chart_of_accounts' && (
+          <ChartOfAccountsView
+            accounts={chartAccounts}
+            transactions={transactions}
+            onSaveAccount={handleSaveAccount}
+            onDeleteAccount={handleDeleteAccount}
+          />
+        )}
+
         {activeTab === 'bank_payments' && (
           <BankPaymentsView
             transactions={transactions}
@@ -1462,6 +1544,9 @@ export default function App() {
         onUpdateTransaction={handleUpdateTransaction}
         onDeleteTransaction={handleDeleteTransaction}
         transactions={transactions}
+        staffMembers={staffMembers}
+        chartAccounts={chartAccounts}
+        onSaveStaffMember={handleSaveStaffMember}
         editingTransaction={editingTransaction}
         initialMode={addModalMode}
         defaultRegister={addModalDefaultRegister}
