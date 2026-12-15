@@ -27,6 +27,7 @@ import {
 } from '../firebase';
 import {
   Account,
+  CounterSaleRecord,
   JournalEntryLine,
   StaffMember,
   Transaction,
@@ -34,6 +35,7 @@ import {
   VatStatus,
 } from '../types/accounting';
 import { calculateBalances, generateJournalEntries } from '../utils/accountingEngine';
+import { computeCounterSaleTotals, computeSingleCounterEntry } from '../utils/counterSales';
 
 const WRITE_BATCH_CHUNK_SIZE = 400;
 const PENDING_WRITES_WAIT_TIMEOUT_MS = 8000;
@@ -1305,5 +1307,222 @@ export async function deleteAccountFromFirestore(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ==========================================
+// Counter Sales (/users/{userId}/counterSales)
+// ==========================================
+
+function sanitizeDateStr(val: unknown): string {
+  const s = String(val || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return new Date().toISOString().split('T')[0];
+}
+
+export function subscribeToUserCounterSales(
+  uid: string,
+  onData: (records: CounterSaleRecord[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = `users/${uid}/counterSales`;
+  const colRef = collection(db, 'users', uid, 'counterSales');
+  const q = query(colRef, where('ownerId', '==', uid), limit(500));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows: CounterSaleRecord[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const rawCounter = String(data.counter || '') as CounterSaleRecord['counter'];
+        const hasSingleCounter =
+          rawCounter === 'supermarket' ||
+          rawCounter === 'photo' ||
+          rawCounter === 'cafe' ||
+          rawCounter === 'juice' ||
+          rawCounter === 'popCorn' ||
+          rawCounter === 'iceCream' ||
+          rawCounter === 'necklace' ||
+          rawCounter === 'sandArt';
+
+        if (hasSingleCounter && rawCounter) {
+          const single = computeSingleCounterEntry({
+            counter: rawCounter,
+            cashSale: Number(data.cashSale) || 0,
+            cardSale: Number(data.cardSale) || 0,
+            entryFee: Number(data.entryFee) || 0,
+            guideCommission: Number(data.guideCommission) || 0,
+            staffCommissionRate:
+              data.staffCommissionRate === undefined ? undefined : Number(data.staffCommissionRate),
+            emergencyFund: Number(data.emergencyFund) || 0,
+            pettyCashTicketToSupermarket: Number(data.pettyCashTicketToSupermarket) || 0,
+          });
+          return {
+            id: sanitizeFirestoreId(String(data.id || d.id), 'cs'),
+            date: sanitizeDateStr(data.date),
+            ...single,
+            notes: String(data.notes || '').trim().slice(0, 300),
+          };
+        }
+
+        const computed = computeCounterSaleTotals({
+          supermarket: Number(data.supermarket) || 0,
+          photo: Number(data.photo) || 0,
+          cafe: Number(data.cafe) || 0,
+          juice: Number(data.juice) || 0,
+          popCorn: Number(data.popCorn) || 0,
+          iceCream: Number(data.iceCream) || 0,
+          necklace: Number(data.necklace) || 0,
+          sandArt: Number(data.sandArt) || 0,
+          guideCommission: Number(data.guideCommission) || 0,
+          staffCommissionRate:
+            data.staffCommissionRate === undefined ? 5 : Number(data.staffCommissionRate),
+          emergencyFund: Number(data.emergencyFund) || 0,
+          pettyCashTicketToSupermarket: Number(data.pettyCashTicketToSupermarket) || 0,
+        });
+        return {
+          id: sanitizeFirestoreId(String(data.id || d.id), 'cs'),
+          date: sanitizeDateStr(data.date),
+          ...computed,
+          notes: String(data.notes || '').trim().slice(0, 300),
+        };
+      });
+      rows.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+      onData(rows);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    }
+  );
+}
+
+export async function saveCounterSaleToFirestore(
+  uid: string,
+  record: CounterSaleRecord
+): Promise<CounterSaleRecord> {
+  const safeId = sanitizeFirestoreId(record.id || createClientRequestId('cs'), 'cs');
+  const path = `users/${uid}/counterSales/${safeId}`;
+  const docRef = doc(db, 'users', uid, 'counterSales', safeId);
+
+  const safeRecord: CounterSaleRecord = record.counter
+    ? {
+        id: safeId,
+        date: sanitizeDateStr(record.date),
+        ...computeSingleCounterEntry({
+          counter: record.counter,
+          cashSale: Number(record.cashSale) || 0,
+          cardSale: Number(record.cardSale) || 0,
+          entryFee: Number(record.entryFee) || 0,
+          guideCommission: record.guideCommission,
+          staffCommissionRate: record.staffCommissionRate,
+          emergencyFund: record.emergencyFund,
+          pettyCashTicketToSupermarket: record.pettyCashTicketToSupermarket,
+        }),
+        notes: String(record.notes || '').trim().slice(0, 300),
+      }
+    : {
+        id: safeId,
+        date: sanitizeDateStr(record.date),
+        ...computeCounterSaleTotals({
+          supermarket: record.supermarket,
+          photo: record.photo,
+          cafe: record.cafe,
+          juice: record.juice,
+          popCorn: record.popCorn,
+          iceCream: record.iceCream,
+          necklace: record.necklace,
+          sandArt: record.sandArt,
+          guideCommission: record.guideCommission,
+          staffCommissionRate: record.staffCommissionRate,
+          emergencyFund: record.emergencyFund,
+          pettyCashTicketToSupermarket: record.pettyCashTicketToSupermarket,
+        }),
+        notes: String(record.notes || '').trim().slice(0, 300),
+      };
+
+  const singleFields = safeRecord.counter
+    ? {
+        counter: safeRecord.counter,
+        cashSale: safeRecord.cashSale ?? 0,
+        cardSale: safeRecord.cardSale ?? 0,
+        entryFee: safeRecord.entryFee ?? 0,
+      }
+    : {};
+
+  try {
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      await updateDoc(docRef, {
+        date: safeRecord.date,
+        ...singleFields,
+        supermarket: safeRecord.supermarket,
+        photo: safeRecord.photo,
+        cafe: safeRecord.cafe,
+        juice: safeRecord.juice,
+        popCorn: safeRecord.popCorn,
+        iceCream: safeRecord.iceCream,
+        necklace: safeRecord.necklace ?? 0,
+        sandArt: safeRecord.sandArt ?? 0,
+        grossTotal: safeRecord.grossTotal,
+        guideCommission: safeRecord.guideCommission,
+        staffCommissionRate: safeRecord.staffCommissionRate,
+        staffCommission: safeRecord.staffCommission,
+        emergencyFund: safeRecord.emergencyFund,
+        pettyCashTicketToSupermarket: safeRecord.pettyCashTicketToSupermarket,
+        netCounterSales: safeRecord.netCounterSales,
+        cashHandoverTotal: safeRecord.cashHandoverTotal,
+        notes: safeRecord.notes,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        id: safeId,
+        ownerId: uid,
+        date: safeRecord.date,
+        ...singleFields,
+        supermarket: safeRecord.supermarket,
+        photo: safeRecord.photo,
+        cafe: safeRecord.cafe,
+        juice: safeRecord.juice,
+        popCorn: safeRecord.popCorn,
+        iceCream: safeRecord.iceCream,
+        necklace: safeRecord.necklace ?? 0,
+        sandArt: safeRecord.sandArt ?? 0,
+        grossTotal: safeRecord.grossTotal,
+        guideCommission: safeRecord.guideCommission,
+        staffCommissionRate: safeRecord.staffCommissionRate,
+        staffCommission: safeRecord.staffCommission,
+        emergencyFund: safeRecord.emergencyFund,
+        pettyCashTicketToSupermarket: safeRecord.pettyCashTicketToSupermarket,
+        netCounterSales: safeRecord.netCounterSales,
+        cashHandoverTotal: safeRecord.cashHandoverTotal,
+        notes: safeRecord.notes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return safeRecord;
+  } catch (error) {
+    handleFirestoreError(error, snapSafeOp(record.id), path);
+  }
+}
+
+export async function deleteCounterSaleFromFirestore(
+  uid: string,
+  recordId: string
+): Promise<void> {
+  const safeId = sanitizeFirestoreId(recordId, 'cs');
+  const path = `users/${uid}/counterSales/${safeId}`;
+  const docRef = doc(db, 'users', uid, 'counterSales', safeId);
+  try {
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 
 

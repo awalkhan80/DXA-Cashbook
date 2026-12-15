@@ -17,7 +17,7 @@ import {
 } from '../utils/multiEntryParser';
 import { MultiEntrySheet } from './MultiEntrySheet';
 import { createClientRequestId } from '../services/firestoreLedger';
-import { PlusCircle, AlertTriangle, Edit3, Trash2, X, Loader2, RefreshCw, Table2, Users } from 'lucide-react';
+import { PlusCircle, AlertTriangle, Edit3, Trash2, X, Loader2, RefreshCw, Table2, Users, Plus, Check } from 'lucide-react';
 
 interface AddTransactionModalProps {
   isOpen: boolean;
@@ -85,6 +85,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [staffActionMode, setStaffActionMode] = useState<'none' | 'add' | 'edit'>('none');
+  const [staffDraftName, setStaffDraftName] = useState('');
+  const [staffDraftDesignation, setStaffDraftDesignation] = useState('');
+  const [staffDraftError, setStaffDraftError] = useState('');
+  const [isSavingStaffDraft, setIsSavingStaffDraft] = useState(false);
 
   const clientRequestIdRef = useRef<string>(createClientRequestId('tx'));
   const initializedKeyRef = useRef<string | null>(null);
@@ -111,6 +116,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     setSaveError(null);
     setConfirmDelete(false);
     setAllowDuplicate(false);
+    setStaffActionMode('none');
+    setStaffDraftName('');
+    setStaffDraftDesignation('');
+    setStaffDraftError('');
     clientRequestIdRef.current = createClientRequestId('tx');
 
     if (editingTransaction) {
@@ -267,6 +276,64 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     const nextOptions = getMergedCategoryOptions(newType, chartAccounts);
     setCategory(nextOptions[0]);
     setCustomCategory('');
+  };
+
+  const handleOpenAddStaff = () => {
+    setStaffActionMode('add');
+    setStaffDraftName('');
+    setStaffDraftDesignation('');
+    setStaffDraftError('');
+  };
+
+  const handleOpenEditStaff = () => {
+    if (!selectedStaff) return;
+    setStaffActionMode('edit');
+    setStaffDraftName(selectedStaff.name);
+    setStaffDraftDesignation(staffDesignation || selectedStaff.designation || '');
+    setStaffDraftError('');
+  };
+
+  const handleSaveStaffDraft = async () => {
+    if (!onSaveStaffMember || isSavingStaffDraft) return;
+    const cleanName = staffDraftName.trim().slice(0, 120);
+    const cleanDesig = staffDraftDesignation.trim().slice(0, 80);
+    if (!cleanName) {
+      setStaffDraftError('Please enter a staff name.');
+      return;
+    }
+
+    setIsSavingStaffDraft(true);
+    setStaffDraftError('');
+    try {
+      if (staffActionMode === 'edit' && selectedStaff) {
+        const updated: StaffMember = {
+          ...selectedStaff,
+          name: cleanName,
+          designation: cleanDesig,
+        };
+        await onSaveStaffMember(updated);
+        setSelectedStaffId(updated.id);
+        setStaffDesignation(updated.designation);
+      } else {
+        const created: StaffMember = {
+          id: createClientRequestId('staff'),
+          name: cleanName,
+          designation: cleanDesig,
+          monthlySalary: 0,
+          active: true,
+        };
+        await onSaveStaffMember(created);
+        setSelectedStaffId(created.id);
+        setStaffDesignation(created.designation);
+      }
+      setStaffActionMode('none');
+      setStaffDraftName('');
+      setStaffDraftDesignation('');
+    } catch (err) {
+      setStaffDraftError(err instanceof Error ? err.message : 'Could not save staff member.');
+    } finally {
+      setIsSavingStaffDraft(false);
+    }
   };
 
   const balances = calculateBalances(transactions);
@@ -644,10 +711,92 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
           {showEmployeeDesignation && (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 uppercase tracking-wider">
-                <Users className="w-4 h-4 text-emerald-600" />
-                Employee Details (Staff Salary / Advance)
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-800 uppercase tracking-wider">
+                  <Users className="w-4 h-4 text-emerald-600" />
+                  Employee Details (Staff Salary / Advance)
+                </div>
+                {onSaveStaffMember && staffActionMode === 'none' && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleOpenAddStaff}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold transition"
+                    >
+                      <Plus className="w-3 h-3 text-emerald-400" />
+                      Add New
+                    </button>
+                    {selectedStaff && (
+                      <button
+                        type="button"
+                        onClick={handleOpenEditStaff}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-semibold transition"
+                      >
+                        <Edit3 className="w-3 h-3 text-slate-500" />
+                        Edit
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {staffActionMode !== 'none' && onSaveStaffMember && (
+                <div className="bg-white border border-emerald-200 rounded-xl p-3 space-y-2.5">
+                  <div className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider">
+                    {staffActionMode === 'add' ? 'Add New Staff Member' : 'Edit Staff Member'}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      placeholder="Staff Name *"
+                      value={staffDraftName}
+                      onChange={(e) => {
+                        setStaffDraftName(e.target.value);
+                        setStaffDraftError('');
+                      }}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:bg-white focus:border-emerald-500"
+                    />
+                    <input
+                      type="text"
+                      list="modal_employee_designations"
+                      placeholder="Designation (optional)"
+                      value={staffDraftDesignation}
+                      onChange={(e) => setStaffDraftDesignation(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-sm text-slate-900 focus:outline-none focus:bg-white focus:border-emerald-500"
+                    />
+                  </div>
+                  {staffDraftError && (
+                    <div className="text-[11px] font-semibold text-rose-600">{staffDraftError}</div>
+                  )}
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={isSavingStaffDraft}
+                      onClick={() => {
+                        setStaffActionMode('none');
+                        setStaffDraftError('');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingStaffDraft}
+                      onClick={() => void handleSaveStaffDraft()}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold disabled:opacity-60"
+                    >
+                      {isSavingStaffDraft ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Check className="w-3 h-3" />
+                      )}
+                      {staffActionMode === 'add' ? 'Save New Staff' : 'Save Changes'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
@@ -660,6 +809,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                       setSelectedStaffId(id);
                       const match = activeStaff.find((s) => s.id === id);
                       setStaffDesignation(match?.designation || '');
+                      setStaffActionMode('none');
                     }}
                     className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:border-emerald-500"
                   >

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertCircle, CheckCircle2, CloudUpload, Loader2, RefreshCw } from 'lucide-react';
 import { auth, onAuthStateChanged } from './firebase';
-import { Account, StaffMember, Transaction } from './types/accounting';
+import { Account, CounterSaleRecord, StaffMember, Transaction } from './types/accounting';
 import { generateJournalEntries, exportToExcel } from './utils/accountingEngine';
 import { Navbar, CloudSaveStatus } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
@@ -18,6 +18,7 @@ import { AddTransactionModal } from './components/AddTransactionModal';
 import { MasterExcelSheetView, MasterSheetChangesPayload } from './components/MasterExcelSheetView';
 import { PayrollView } from './components/PayrollView';
 import { ChartOfAccountsView } from './components/ChartOfAccountsView';
+import { CounterSalesView } from './components/CounterSalesView';
 import { ExcelImportExportModal } from './components/ExcelImportExportModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { DeviceAuthScreen } from './components/DeviceAuthScreen';
@@ -36,6 +37,7 @@ import {
   createClientRequestId,
   createTransactionInFirestore,
   deleteAccountFromFirestore,
+  deleteCounterSaleFromFirestore,
   deleteStaffMemberFromFirestore,
   deleteTransactionInFirestore,
   ensureUserAccountDoc,
@@ -46,9 +48,11 @@ import {
   reverseTransactionInFirestore,
   sanitizeFirestoreId,
   saveAccountToFirestore,
+  saveCounterSaleToFirestore,
   saveStaffMemberToFirestore,
   signOutFromGoogle,
   subscribeToUserAccounts,
+  subscribeToUserCounterSales,
   subscribeToUserStaff,
   subscribeToUserTransactions,
   updateTransactionInFirestore,
@@ -139,6 +143,7 @@ export default function App() {
 
   // Chart of Accounts (default accounts merged with saved/edited Firestore accounts)
   const [savedAccounts, setSavedAccounts] = useState<Account[]>([]);
+  const [counterSales, setCounterSales] = useState<CounterSaleRecord[]>([]);
   const chartAccounts = useMemo(
     () => mergeChartOfAccounts(savedAccounts),
     [savedAccounts]
@@ -232,6 +237,7 @@ export default function App() {
     let unsubscribeSnapshot: (() => void) | null = null;
     let unsubscribeStaff: (() => void) | null = null;
     let unsubscribeAccounts: (() => void) | null = null;
+    let unsubscribeCounterSales: (() => void) | null = null;
 
     void (async () => {
       try {
@@ -277,6 +283,17 @@ export default function App() {
             // Gracefully keep default chart of accounts if rules deploy is pending
           }
         );
+
+        unsubscribeCounterSales = subscribeToUserCounterSales(
+          uid,
+          (rows) => {
+            if (cancelled) return;
+            setCounterSales(rows);
+          },
+          () => {
+            // Gracefully keep local counter sales if rules deploy is pending
+          }
+        );
       } catch (err) {
         if (cancelled) return;
         if (isConnectivityOrTransientError(err)) {
@@ -300,6 +317,9 @@ export default function App() {
       if (unsubscribeAccounts) {
         unsubscribeAccounts();
       }
+      if (unsubscribeCounterSales) {
+        unsubscribeCounterSales();
+      }
     };
   }, [authReady, uid]);
 
@@ -312,6 +332,39 @@ export default function App() {
       if (!uid) return;
       try {
         await saveAccountToFirestore(uid, account);
+      } catch (err) {
+        if (!isConnectivityOrTransientError(err)) {
+          setSaveErrorBanner(formatReadableFirestoreError(err));
+        }
+      }
+    },
+    [uid]
+  );
+
+  const handleSaveCounterSale = useCallback(
+    async (record: CounterSaleRecord) => {
+      setCounterSales((prev) => {
+        const next = prev.filter((r) => r.id !== record.id);
+        return [record, ...next].sort((a, b) => b.date.localeCompare(a.date));
+      });
+      if (!uid) return;
+      try {
+        await saveCounterSaleToFirestore(uid, record);
+      } catch (err) {
+        if (!isConnectivityOrTransientError(err)) {
+          setSaveErrorBanner(formatReadableFirestoreError(err));
+        }
+      }
+    },
+    [uid]
+  );
+
+  const handleDeleteCounterSale = useCallback(
+    async (recordId: string) => {
+      setCounterSales((prev) => prev.filter((r) => r.id !== recordId));
+      if (!uid) return;
+      try {
+        await deleteCounterSaleFromFirestore(uid, recordId);
       } catch (err) {
         if (!isConnectivityOrTransientError(err)) {
           setSaveErrorBanner(formatReadableFirestoreError(err));
@@ -1464,6 +1517,16 @@ export default function App() {
             transactions={transactions}
             onSaveAccount={handleSaveAccount}
             onDeleteAccount={handleDeleteAccount}
+          />
+        )}
+
+        {activeTab === 'counter_sales' && (
+          <CounterSalesView
+            records={counterSales}
+            onSaveRecord={handleSaveCounterSale}
+            onDeleteRecord={handleDeleteCounterSale}
+            onAddTransaction={handleAddTransaction}
+            isCloudBusy={isMutating || isFlushingQueue}
           />
         )}
 

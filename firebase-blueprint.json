@@ -334,6 +334,96 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CounterSaleRecord": {
+      "title": "CounterSaleRecord",
+      "description": "Daily Counter Sales record tracking 6 counters, guide commission, 5% staff sales commission, emergency fund saving, and Ticket Counter to Supermarket petty cash.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Record identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Accounting date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "counter": {
+          "type": "string",
+          "description": "Selected counter name for per-counter entry mode.",
+          "enum": ["supermarket", "photo", "cafe", "juice", "popCorn", "iceCream", "necklace", "sandArt"]
+        },
+        "cashSale": { "type": "number", "description": "Cash sale amount in AED." },
+        "cardSale": { "type": "number", "description": "Card sale amount in AED." },
+        "entryFee": { "type": "number", "description": "Entry fee amount in AED (Supermarket counter only)." },
+        "supermarket": { "type": "number", "description": "Supermarket counter sales in AED." },
+        "photo": { "type": "number", "description": "Photo counter sales in AED." },
+        "cafe": { "type": "number", "description": "Cafe counter sales in AED." },
+        "juice": { "type": "number", "description": "Juice counter sales in AED." },
+        "popCorn": { "type": "number", "description": "Pop Corn counter sales in AED." },
+        "iceCream": { "type": "number", "description": "Ice Cream counter sales in AED." },
+        "necklace": { "type": "number", "description": "Necklace counter sales in AED." },
+        "sandArt": { "type": "number", "description": "Sand Art counter sales in AED." },
+        "grossTotal": { "type": "number", "description": "Total sales across all 6 counters." },
+        "guideCommission": { "type": "number", "description": "Commissions to Guide in AED." },
+        "staffCommissionRate": { "type": "number", "description": "Staff sales commission percentage (default 5)." },
+        "staffCommission": { "type": "number", "description": "Calculated 5% staff sales commission in AED." },
+        "emergencyFund": { "type": "number", "description": "Emergency funds saving in AED." },
+        "pettyCashTicketToSupermarket": { "type": "number", "description": "Petty cash transferred from Ticket Counter to Supermarket Counter only." },
+        "netCounterSales": { "type": "number", "description": "Gross sales minus guide commission, staff commission, and emergency fund." },
+        "cashHandoverTotal": { "type": "number", "description": "Net counter sales plus Ticket Counter to Supermarket petty cash." },
+        "notes": {
+          "type": "string",
+          "description": "Optional report notes.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "date",
+        "supermarket",
+        "photo",
+        "cafe",
+        "juice",
+        "popCorn",
+        "iceCream",
+        "grossTotal",
+        "guideCommission",
+        "staffCommissionRate",
+        "staffCommission",
+        "emergencyFund",
+        "pettyCashTicketToSupermarket",
+        "netCounterSales",
+        "cashHandoverTotal",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -360,6 +450,12 @@
         "$ref": "#/entities/ChartAccount"
       },
       "description": "Editable Chart of Accounts entries owned by the user."
+    },
+    "/users/{userId}/counterSales/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/CounterSaleRecord"
+      },
+      "description": "Daily Counter Sales reports and commission/petty cash logs owned by the user."
     }
   }
 }

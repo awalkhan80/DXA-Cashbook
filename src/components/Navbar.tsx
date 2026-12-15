@@ -117,6 +117,12 @@ const NAV_GROUPS: NavDropdownGroup[] = [
         icon: Users,
       },
       {
+        id: 'counter_sales',
+        label: 'Counter Sales',
+        description: '6 counters, 5% staff & guide commission, petty cash',
+        icon: Store,
+      },
+      {
         id: 'chart_of_accounts',
         label: 'Chart of Accounts',
         description: 'Create & edit accounting categories',

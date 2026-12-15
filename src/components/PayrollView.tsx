@@ -88,6 +88,10 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
   const [newStaffDesignation, setNewStaffDesignation] = useState('');
   const [newStaffSalary, setNewStaffSalary] = useState('');
 
+  const [quickStaffMode, setQuickStaffMode] = useState<'none' | 'add' | 'edit'>('none');
+  const [quickStaffName, setQuickStaffName] = useState('');
+  const [quickStaffDesignation, setQuickStaffDesignation] = useState('');
+
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLDivElement | null>(null);
 
@@ -364,6 +368,50 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
     }
   };
 
+  const handleSaveQuickStaff = async () => {
+    if (isSavingStaff) return;
+    const trimmedName = quickStaffName.trim();
+    if (!trimmedName) {
+      setFormError('Please enter a staff name.');
+      return;
+    }
+    setIsSavingStaff(true);
+    setFormError(null);
+    setSuccessMsg(null);
+    try {
+      if (quickStaffMode === 'edit' && selectedStaff) {
+        const updated: StaffMember = {
+          ...selectedStaff,
+          name: trimmedName.slice(0, 120),
+          designation: quickStaffDesignation.trim().slice(0, 80),
+        };
+        await onSaveStaffMember(updated);
+        setSelectedStaffId(updated.id);
+        setDesignation(updated.designation);
+        setSuccessMsg(`Updated staff member to ${updated.name}.`);
+      } else {
+        const created: StaffMember = {
+          id: createClientRequestId('staff'),
+          name: trimmedName.slice(0, 120),
+          designation: quickStaffDesignation.trim().slice(0, 80),
+          monthlySalary: 0,
+          active: true,
+        };
+        await onSaveStaffMember(created);
+        setSelectedStaffId(created.id);
+        setDesignation(created.designation);
+        setSuccessMsg(`Added ${created.name} to Staff List.`);
+      }
+      setQuickStaffMode('none');
+      setQuickStaffName('');
+      setQuickStaffDesignation('');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Could not save staff member.');
+    } finally {
+      setIsSavingStaff(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Header Strip */}
@@ -550,12 +598,47 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
         <form onSubmit={(e) => void handleRecordPayment(e)} className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <div className="lg:col-span-2">
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
-                Staff Name *
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Staff Name *
+                </label>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickStaffMode('add');
+                      setQuickStaffName('');
+                      setQuickStaffDesignation('');
+                      setFormError(null);
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add New
+                  </button>
+                  {selectedStaff && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickStaffMode('edit');
+                        setQuickStaffName(selectedStaff.name);
+                        setQuickStaffDesignation(designation || selectedStaff.designation || '');
+                        setFormError(null);
+                      }}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-600 hover:text-slate-900"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      Edit
+                    </button>
+                  )}
+                </div>
+              </div>
               <select
                 value={selectedStaffId}
-                onChange={(e) => handleSelectStaff(e.target.value)}
+                onChange={(e) => {
+                  handleSelectStaff(e.target.value);
+                  setQuickStaffMode('none');
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:bg-white focus:border-emerald-500"
               >
                 {activeStaff.map((s) => (
@@ -631,6 +714,54 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
               />
             </div>
           </div>
+
+          {quickStaffMode !== 'none' && (
+            <div className="bg-slate-50 border border-emerald-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-emerald-800 mb-1">
+                  {quickStaffMode === 'add' ? 'New Staff Name *' : 'Edit Staff Name *'}
+                </label>
+                <input
+                  type="text"
+                  placeholder="Enter staff name..."
+                  value={quickStaffName}
+                  onChange={(e) => setQuickStaffName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-emerald-800 mb-1">
+                  Designation
+                </label>
+                <input
+                  type="text"
+                  list="payroll_designations_list"
+                  placeholder="e.g. Driver, Manager"
+                  value={quickStaffDesignation}
+                  onChange={(e) => setQuickStaffDesignation(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingStaff}
+                  onClick={() => void handleSaveQuickStaff()}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-60"
+                >
+                  {isSavingStaff ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  {quickStaffMode === 'add' ? 'Save New Staff' : 'Save Changes'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickStaffMode('none')}
+                  className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row sm:items-center gap-3">
             <input

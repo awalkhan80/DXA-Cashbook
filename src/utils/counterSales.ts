@@ -1,0 +1,427 @@
+import { CounterKey, CounterSaleRecord } from '../types/accounting';
+
+export interface CounterDefinition {
+  key: CounterKey;
+  label: string;
+  /** Default staff commission percentage */
+  defaultStaffCommissionRate: number;
+  /** 'none' = hidden/0%, 'fixed' = locked percentage, 'editable' = user may adjust */
+  staffCommissionMode: 'none' | 'fixed' | 'editable';
+}
+
+export const COUNTER_DEFINITIONS: CounterDefinition[] = [
+  { key: 'supermarket', label: 'Supermarket', defaultStaffCommissionRate: 5, staffCommissionMode: 'editable' },
+  { key: 'photo', label: 'Photo', defaultStaffCommissionRate: 5, staffCommissionMode: 'editable' },
+  { key: 'cafe', label: 'Cafe', defaultStaffCommissionRate: 0, staffCommissionMode: 'none' },
+  { key: 'juice', label: 'Juice', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
+  { key: 'popCorn', label: 'Pop Corn', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
+  { key: 'iceCream', label: 'Ice Cream', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
+  { key: 'necklace', label: 'Necklace', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
+  { key: 'sandArt', label: 'Sand Art', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
+];
+
+export const DEFAULT_STAFF_COMMISSION_RATE = 5;
+
+export function getCounterDefinition(key?: CounterKey): CounterDefinition {
+  return (
+    COUNTER_DEFINITIONS.find((c) => c.key === key) || COUNTER_DEFINITIONS[0]
+  );
+}
+
+export function getCounterLabel(key?: CounterKey): string {
+  if (!key) return 'All Counters';
+  return COUNTER_DEFINITIONS.find((c) => c.key === key)?.label || key;
+}
+
+export function isSupermarketCounter(key?: CounterKey): boolean {
+  return key === 'supermarket';
+}
+
+export function hasStaffCommission(key?: CounterKey): boolean {
+  return getCounterDefinition(key).staffCommissionMode !== 'none';
+}
+
+export function isFixedStaffCommission(key?: CounterKey): boolean {
+  return getCounterDefinition(key).staffCommissionMode === 'fixed';
+}
+
+export function getEffectiveStaffCommissionRate(
+  counter: CounterKey,
+  requestedRate?: number
+): number {
+  const def = getCounterDefinition(counter);
+  if (def.staffCommissionMode === 'none') return 0;
+  if (def.staffCommissionMode === 'fixed') return def.defaultStaffCommissionRate; // strictly 50%
+  if (requestedRate === undefined || !Number.isFinite(requestedRate)) {
+    return def.defaultStaffCommissionRate;
+  }
+  return Math.min(100, Math.max(0, round2(requestedRate)));
+}
+
+export function round2(n: number): number {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+/**
+ * Computes totals for a single counter entry.
+ * Rules:
+ * - Supermarket & Photo: default 5% Staff Commission (editable).
+ * - Cafe: NO Staff Commission (0%).
+ * - Juice, Pop Corn, Necklace, Sand Art, Ice Cream: FIXED 50% Staff Commission.
+ * - Entry Fee & Ticket Counter -> Supermarket Petty Cash: ONLY Supermarket.
+ */
+export function computeSingleCounterEntry(input: {
+  counter: CounterKey;
+  cashSale: number;
+  cardSale: number;
+  entryFee?: number;
+  guideCommission: number;
+  staffCommissionRate?: number;
+  emergencyFund: number;
+  pettyCashTicketToSupermarket?: number;
+}): {
+  counter: CounterKey;
+  cashSale: number;
+  cardSale: number;
+  entryFee: number;
+  supermarket: number;
+  photo: number;
+  cafe: number;
+  juice: number;
+  popCorn: number;
+  iceCream: number;
+  necklace: number;
+  sandArt: number;
+  grossTotal: number;
+  guideCommission: number;
+  staffCommissionRate: number;
+  staffCommission: number;
+  emergencyFund: number;
+  pettyCashTicketToSupermarket: number;
+  netCounterSales: number;
+  cashHandoverTotal: number;
+} {
+  const counter = input.counter;
+  const allowEntryFee = isSupermarketCounter(counter);
+  const cashSale = Math.max(0, round2(input.cashSale));
+  const cardSale = Math.max(0, round2(input.cardSale));
+  const entryFee = allowEntryFee ? Math.max(0, round2(input.entryFee || 0)) : 0;
+  const guideCommission = Math.max(0, round2(input.guideCommission));
+  const emergencyFund = Math.max(0, round2(input.emergencyFund));
+  const pettyCashTicketToSupermarket = allowEntryFee
+    ? Math.max(0, round2(input.pettyCashTicketToSupermarket || 0))
+    : 0;
+
+  const staffCommissionRate = getEffectiveStaffCommissionRate(counter, input.staffCommissionRate);
+  const grossTotal = round2(cashSale + cardSale + entryFee);
+  const staffCommission = round2((grossTotal * staffCommissionRate) / 100);
+  const netCounterSales = round2(grossTotal - guideCommission - staffCommission - emergencyFund);
+  const cashHandoverTotal = round2(
+    cashSale + entryFee - guideCommission - staffCommission - emergencyFund + pettyCashTicketToSupermarket
+  );
+
+  return {
+    counter,
+    cashSale,
+    cardSale,
+    entryFee,
+    supermarket: counter === 'supermarket' ? grossTotal : 0,
+    photo: counter === 'photo' ? grossTotal : 0,
+    cafe: counter === 'cafe' ? grossTotal : 0,
+    juice: counter === 'juice' ? grossTotal : 0,
+    popCorn: counter === 'popCorn' ? grossTotal : 0,
+    iceCream: counter === 'iceCream' ? grossTotal : 0,
+    necklace: counter === 'necklace' ? grossTotal : 0,
+    sandArt: counter === 'sandArt' ? grossTotal : 0,
+    grossTotal,
+    guideCommission,
+    staffCommissionRate,
+    staffCommission,
+    emergencyFund,
+    pettyCashTicketToSupermarket,
+    netCounterSales,
+    cashHandoverTotal,
+  };
+}
+
+export function computeCounterSaleTotals(input: {
+  supermarket: number;
+  photo: number;
+  cafe: number;
+  juice: number;
+  popCorn: number;
+  iceCream: number;
+  necklace?: number;
+  sandArt?: number;
+  guideCommission: number;
+  staffCommissionRate?: number;
+  emergencyFund: number;
+  pettyCashTicketToSupermarket: number;
+}): {
+  supermarket: number;
+  photo: number;
+  cafe: number;
+  juice: number;
+  popCorn: number;
+  iceCream: number;
+  necklace: number;
+  sandArt: number;
+  grossTotal: number;
+  guideCommission: number;
+  staffCommissionRate: number;
+  staffCommission: number;
+  emergencyFund: number;
+  pettyCashTicketToSupermarket: number;
+  netCounterSales: number;
+  cashHandoverTotal: number;
+} {
+  const supermarket = Math.max(0, round2(input.supermarket));
+  const photo = Math.max(0, round2(input.photo));
+  const cafe = Math.max(0, round2(input.cafe));
+  const juice = Math.max(0, round2(input.juice));
+  const popCorn = Math.max(0, round2(input.popCorn));
+  const iceCream = Math.max(0, round2(input.iceCream));
+  const necklace = Math.max(0, round2(input.necklace || 0));
+  const sandArt = Math.max(0, round2(input.sandArt || 0));
+  const guideCommission = Math.max(0, round2(input.guideCommission));
+  const emergencyFund = Math.max(0, round2(input.emergencyFund));
+  const pettyCashTicketToSupermarket = Math.max(0, round2(input.pettyCashTicketToSupermarket));
+
+  const staffCommissionRate =
+    input.staffCommissionRate === undefined || !Number.isFinite(input.staffCommissionRate)
+      ? DEFAULT_STAFF_COMMISSION_RATE
+      : Math.min(100, Math.max(0, round2(input.staffCommissionRate)));
+
+  const grossTotal = round2(
+    supermarket + photo + cafe + juice + popCorn + iceCream + necklace + sandArt
+  );
+  const staffCommission = round2((grossTotal * staffCommissionRate) / 100);
+  const netCounterSales = round2(grossTotal - guideCommission - staffCommission - emergencyFund);
+  const cashHandoverTotal = round2(netCounterSales + pettyCashTicketToSupermarket);
+
+  return {
+    supermarket,
+    photo,
+    cafe,
+    juice,
+    popCorn,
+    iceCream,
+    necklace,
+    sandArt,
+    grossTotal,
+    guideCommission,
+    staffCommissionRate,
+    staffCommission,
+    emergencyFund,
+    pettyCashTicketToSupermarket,
+    netCounterSales,
+    cashHandoverTotal,
+  };
+}
+
+export function getRecordCounterKey(rec: CounterSaleRecord): CounterKey | undefined {
+  if (rec.counter) return rec.counter;
+  const nonZero = COUNTER_DEFINITIONS.filter((c) => (Number(rec[c.key]) || 0) > 0);
+  if (nonZero.length === 1) return nonZero[0].key;
+  return undefined;
+}
+
+export type CounterSaleFilterMode =
+  | 'all'
+  | 'with_commission'
+  | 'with_entry_fee'
+  | 'with_emergency'
+  | 'with_petty_cash';
+
+export interface CounterSaleFilters {
+  dateFrom?: string;
+  dateTo?: string;
+  month?: string; // YYYY-MM
+  selectedCounter?: 'all' | CounterKey;
+  mode?: CounterSaleFilterMode;
+  search?: string;
+  sortOrder?: 'asc' | 'desc';
+}
+
+export function filterCounterSales(
+  records: CounterSaleRecord[],
+  filters: CounterSaleFilters
+): CounterSaleRecord[] {
+  const from = (filters.dateFrom || '').trim();
+  const to = (filters.dateTo || '').trim();
+  const month = (filters.month || '').trim();
+  const counter = filters.selectedCounter || 'all';
+  const mode = filters.mode || 'all';
+  const q = (filters.search || '').trim().toLowerCase();
+  const sortOrder = filters.sortOrder || 'desc';
+
+  const filtered = records.filter((rec) => {
+    if (month && !String(rec.date || '').startsWith(month)) return false;
+    if (from && String(rec.date || '') < from) return false;
+    if (to && String(rec.date || '') > to) return false;
+    if (counter !== 'all') {
+      if (rec.counter) {
+        if (rec.counter !== counter) return false;
+      } else if ((Number(rec[counter]) || 0) <= 0) {
+        return false;
+      }
+    }
+    if (mode === 'with_commission' && rec.guideCommission <= 0 && rec.staffCommission <= 0) {
+      return false;
+    }
+    if (mode === 'with_entry_fee' && (Number(rec.entryFee) || 0) <= 0) {
+      return false;
+    }
+    if (mode === 'with_emergency' && rec.emergencyFund <= 0) return false;
+    if (mode === 'with_petty_cash' && rec.pettyCashTicketToSupermarket <= 0) return false;
+    if (q) {
+      const counterName = getCounterLabel(getRecordCounterKey(rec));
+      const hay = `${rec.date} ${counterName} ${rec.notes || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const cmp = String(a.date || '').localeCompare(String(b.date || ''));
+    if (cmp !== 0) return sortOrder === 'asc' ? cmp : -cmp;
+    return sortOrder === 'asc' ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id);
+  });
+
+  return filtered;
+}
+
+export function summarizeCounterSales(records: CounterSaleRecord[]) {
+  const totals = {
+    cashSale: 0,
+    cardSale: 0,
+    entryFee: 0,
+    supermarket: 0,
+    photo: 0,
+    cafe: 0,
+    juice: 0,
+    popCorn: 0,
+    iceCream: 0,
+    necklace: 0,
+    sandArt: 0,
+    grossTotal: 0,
+    guideCommission: 0,
+    staffCommission: 0,
+    emergencyFund: 0,
+    pettyCashTicketToSupermarket: 0,
+    netCounterSales: 0,
+    cashHandoverTotal: 0,
+    recordCount: records.length,
+  };
+
+  for (const r of records) {
+    totals.cashSale += Number(r.cashSale) || 0;
+    totals.cardSale += Number(r.cardSale) || 0;
+    totals.entryFee += Number(r.entryFee) || 0;
+    totals.supermarket += Number(r.supermarket) || 0;
+    totals.photo += Number(r.photo) || 0;
+    totals.cafe += Number(r.cafe) || 0;
+    totals.juice += Number(r.juice) || 0;
+    totals.popCorn += Number(r.popCorn) || 0;
+    totals.iceCream += Number(r.iceCream) || 0;
+    totals.necklace += Number(r.necklace) || 0;
+    totals.sandArt += Number(r.sandArt) || 0;
+    totals.grossTotal += Number(r.grossTotal) || 0;
+    totals.guideCommission += Number(r.guideCommission) || 0;
+    totals.staffCommission += Number(r.staffCommission) || 0;
+    totals.emergencyFund += Number(r.emergencyFund) || 0;
+    totals.pettyCashTicketToSupermarket += Number(r.pettyCashTicketToSupermarket) || 0;
+    totals.netCounterSales += Number(r.netCounterSales) || 0;
+    totals.cashHandoverTotal += Number(r.cashHandoverTotal) || 0;
+  }
+
+  return {
+    cashSale: round2(totals.cashSale),
+    cardSale: round2(totals.cardSale),
+    entryFee: round2(totals.entryFee),
+    supermarket: round2(totals.supermarket),
+    photo: round2(totals.photo),
+    cafe: round2(totals.cafe),
+    juice: round2(totals.juice),
+    popCorn: round2(totals.popCorn),
+    iceCream: round2(totals.iceCream),
+    necklace: round2(totals.necklace),
+    sandArt: round2(totals.sandArt),
+    grossTotal: round2(totals.grossTotal),
+    guideCommission: round2(totals.guideCommission),
+    staffCommission: round2(totals.staffCommission),
+    emergencyFund: round2(totals.emergencyFund),
+    pettyCashTicketToSupermarket: round2(totals.pettyCashTicketToSupermarket),
+    netCounterSales: round2(totals.netCounterSales),
+    cashHandoverTotal: round2(totals.cashHandoverTotal),
+    recordCount: totals.recordCount,
+  };
+}
+
+export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
+  const headers = [
+    'Date',
+    'Counter',
+    'Cash Sale',
+    'Card Sale',
+    'Entry Fee (Supermarket Only)',
+    'Total Sale',
+    'Less: Commission To Guide',
+    'Staff Comm %',
+    'Less: Staff Sales Commission',
+    'Less: Emergency Funds Saving',
+    'Petty Cash (Ticket Counter to Supermarket)',
+    'Net Counter Sales',
+    'Cash Handover Total',
+    'Notes',
+  ];
+
+  const escapeCsv = (val: string | number): string => {
+    const s = String(val ?? '');
+    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+
+  const rows = records.map((r) => [
+    r.date,
+    getCounterLabel(getRecordCounterKey(r)),
+    round2(r.cashSale ?? 0).toFixed(2),
+    round2(r.cardSale ?? 0).toFixed(2),
+    round2(r.entryFee ?? 0).toFixed(2),
+    round2(r.grossTotal).toFixed(2),
+    round2(r.guideCommission).toFixed(2),
+    `${round2(r.staffCommissionRate)}%`,
+    round2(r.staffCommission).toFixed(2),
+    round2(r.emergencyFund).toFixed(2),
+    round2(r.pettyCashTicketToSupermarket).toFixed(2),
+    round2(r.netCounterSales).toFixed(2),
+    round2(r.cashHandoverTotal).toFixed(2),
+    r.notes || '',
+  ]);
+
+  const summary = summarizeCounterSales(records);
+  rows.push([
+    'TOTAL',
+    `${summary.recordCount} record(s)`,
+    summary.cashSale.toFixed(2),
+    summary.cardSale.toFixed(2),
+    summary.entryFee.toFixed(2),
+    summary.grossTotal.toFixed(2),
+    summary.guideCommission.toFixed(2),
+    '',
+    summary.staffCommission.toFixed(2),
+    summary.emergencyFund.toFixed(2),
+    summary.pettyCashTicketToSupermarket.toFixed(2),
+    summary.netCounterSales.toFixed(2),
+    summary.cashHandoverTotal.toFixed(2),
+    '',
+  ]);
+
+  return [headers.map(escapeCsv).join(','), ...rows.map((r) => r.map(escapeCsv).join(','))].join(
+    '\n'
+  );
+}

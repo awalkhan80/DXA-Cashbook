@@ -17,6 +17,14 @@ import {
   isSalaryOrAdvanceCategory,
   mergeChartOfAccounts,
 } from '../src/data/defaultAccounts';
+import {
+  COUNTER_DEFINITIONS,
+  buildCounterSalesCsv,
+  computeCounterSaleTotals,
+  computeSingleCounterEntry,
+  filterCounterSales,
+  summarizeCounterSales,
+} from '../src/utils/counterSales';
 import { calculateBalances, filterAndSummarizeCashFlow } from '../src/utils/accountingEngine';
 import {
   buildMasterSheetCreatePayload,
@@ -486,3 +494,114 @@ test('Chart of Accounts merges custom/edited accounts, updates dropdown categori
   assert.equal(isSalaryOrAdvanceCategory('Café Expenses'), false);
   assert.equal(isSalaryOrAdvanceCategory('Buggy Rent Revenue'), false);
 });
+
+test('Counter Sales computes counters, staff commission rules, emergency fund, petty cash handover, filters, and CSV', () => {
+  assert.deepEqual(
+    COUNTER_DEFINITIONS.map((c) => c.label),
+    ['Supermarket', 'Photo', 'Cafe', 'Juice', 'Pop Corn', 'Ice Cream', 'Necklace', 'Sand Art']
+  );
+
+  const d1 = computeCounterSaleTotals({
+    supermarket: 1000,
+    photo: 500,
+    cafe: 300,
+    juice: 200,
+    popCorn: 100,
+    iceCream: 400,
+    guideCommission: 150,
+    emergencyFund: 100,
+    pettyCashTicketToSupermarket: 250,
+  });
+
+  assert.equal(d1.grossTotal, 2500);
+  assert.equal(d1.staffCommissionRate, 5);
+  assert.equal(d1.staffCommission, 125); // 5% of 2500
+  assert.equal(d1.netCounterSales, 2125); // 2500 - 150 - 125 - 100
+  assert.equal(d1.cashHandoverTotal, 2375); // 2125 + 250
+
+  const d2 = computeCounterSaleTotals({
+    supermarket: 800,
+    photo: 0,
+    cafe: 200,
+    juice: 0,
+    popCorn: 0,
+    iceCream: 0,
+    guideCommission: 0,
+    emergencyFund: 0,
+    pettyCashTicketToSupermarket: 0,
+  });
+
+  const recs = [
+    { id: 'cs_1', date: '2026-12-01', ...d1, notes: 'Guide Ali' },
+    { id: 'cs_2', date: '2026-12-02', ...d2, notes: 'Quiet day' },
+  ];
+
+  const onlyPhoto = filterCounterSales(recs, { selectedCounter: 'photo' });
+  assert.equal(onlyPhoto.length, 1);
+  assert.equal(onlyPhoto[0].id, 'cs_1');
+
+  const onlyPetty = filterCounterSales(recs, { mode: 'with_petty_cash' });
+  assert.equal(onlyPetty.length, 1);
+  assert.equal(onlyPetty[0].pettyCashTicketToSupermarket, 250);
+
+  const sum = summarizeCounterSales(recs);
+  assert.equal(sum.grossTotal, 3500);
+  assert.equal(sum.staffCommission, 175);
+  assert.equal(sum.recordCount, 2);
+
+  const csv = buildCounterSalesCsv(recs);
+  assert.ok(csv.includes('Less: Staff Sales Commission'));
+  assert.ok(csv.includes('Petty Cash (Ticket Counter to Supermarket)'));
+  assert.ok(csv.includes('TOTAL'));
+});
+
+test('Per-counter Entry Fee and Petty Cash apply ONLY to Supermarket, Cafe has 0% staff comm, and 5 counters are fixed 50%', () => {
+  const sm = computeSingleCounterEntry({
+    counter: 'supermarket',
+    cashSale: 1000,
+    cardSale: 500,
+    entryFee: 300,
+    guideCommission: 100,
+    emergencyFund: 50,
+    pettyCashTicketToSupermarket: 200,
+  });
+  assert.equal(sm.entryFee, 300);
+  assert.equal(sm.grossTotal, 1800);
+  assert.equal(sm.staffCommissionRate, 5);
+  assert.equal(sm.staffCommission, 90);
+  assert.equal(sm.pettyCashTicketToSupermarket, 200);
+  assert.equal(sm.netCounterSales, 1560);
+  assert.equal(sm.cashHandoverTotal, 1260);
+
+  const cafe = computeSingleCounterEntry({
+    counter: 'cafe',
+    cashSale: 500,
+    cardSale: 200,
+    entryFee: 100, // ignored
+    guideCommission: 0,
+    staffCommissionRate: 15, // must be forced to 0% for Cafe!
+    emergencyFund: 0,
+  });
+  assert.equal(cafe.entryFee, 0);
+  assert.equal(cafe.staffCommissionRate, 0);
+  assert.equal(cafe.staffCommission, 0);
+  assert.equal(cafe.grossTotal, 700);
+  assert.equal(cafe.netCounterSales, 700);
+
+  for (const fixedKey of ['juice', 'popCorn', 'necklace', 'sandArt', 'iceCream'] as const) {
+    const entry = computeSingleCounterEntry({
+      counter: fixedKey,
+      cashSale: 300,
+      cardSale: 100,
+      guideCommission: 0,
+      staffCommissionRate: 5, // must stay strictly 50%!
+      emergencyFund: 0,
+    });
+    assert.equal(entry.staffCommissionRate, 50, `${fixedKey} should be fixed 50%`);
+    assert.equal(entry.staffCommission, 200, `${fixedKey} staff commission should be 50% of 400`);
+    assert.equal(entry.entryFee, 0);
+  }
+});
+
+
+

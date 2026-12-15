@@ -272,6 +272,88 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCounterSaleRecord(data, userId, recordId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'date',
+          'supermarket',
+          'photo',
+          'cafe',
+          'juice',
+          'popCorn',
+          'iceCream',
+          'grossTotal',
+          'guideCommission',
+          'staffCommissionRate',
+          'staffCommission',
+          'emergencyFund',
+          'pettyCashTicketToSupermarket',
+          'netCounterSales',
+          'cashHandoverTotal',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'date',
+          'counter',
+          'cashSale',
+          'cardSale',
+          'entryFee',
+          'supermarket',
+          'photo',
+          'cafe',
+          'juice',
+          'popCorn',
+          'iceCream',
+          'necklace',
+          'sandArt',
+          'grossTotal',
+          'guideCommission',
+          'staffCommissionRate',
+          'staffCommission',
+          'emergencyFund',
+          'pettyCashTicketToSupermarket',
+          'netCounterSales',
+          'cashHandoverTotal',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == recordId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidDateStr(data.date)
+        && (!('counter' in data) || data.counter in ['supermarket', 'photo', 'cafe', 'juice', 'popCorn', 'iceCream', 'necklace', 'sandArt'])
+        && (!('cashSale' in data) || (data.cashSale is number && data.cashSale >= 0 && data.cashSale <= 10000000))
+        && (!('cardSale' in data) || (data.cardSale is number && data.cardSale >= 0 && data.cardSale <= 10000000))
+        && (!('entryFee' in data) || (data.entryFee is number && data.entryFee >= 0 && data.entryFee <= 10000000))
+        && (!('necklace' in data) || (data.necklace is number && data.necklace >= 0 && data.necklace <= 10000000))
+        && (!('sandArt' in data) || (data.sandArt is number && data.sandArt >= 0 && data.sandArt <= 10000000))
+        && data.supermarket is number && data.supermarket >= 0 && data.supermarket <= 10000000
+        && data.photo is number && data.photo >= 0 && data.photo <= 10000000
+        && data.cafe is number && data.cafe >= 0 && data.cafe <= 10000000
+        && data.juice is number && data.juice >= 0 && data.juice <= 10000000
+        && data.popCorn is number && data.popCorn >= 0 && data.popCorn <= 10000000
+        && data.iceCream is number && data.iceCream >= 0 && data.iceCream <= 10000000
+        && data.grossTotal is number && data.grossTotal >= 0 && data.grossTotal <= 100000000
+        && data.guideCommission is number && data.guideCommission >= 0 && data.guideCommission <= 10000000
+        && data.staffCommissionRate is number && data.staffCommissionRate >= 0 && data.staffCommissionRate <= 100
+        && data.staffCommission is number && data.staffCommission >= 0 && data.staffCommission <= 10000000
+        && data.emergencyFund is number && data.emergencyFund >= 0 && data.emergencyFund <= 10000000
+        && data.pettyCashTicketToSupermarket is number && data.pettyCashTicketToSupermarket >= 0 && data.pettyCashTicketToSupermarket <= 10000000
+        && data.netCounterSales is number && data.netCounterSales >= -100000000 && data.netCounterSales <= 100000000
+        && data.cashHandoverTotal is number && data.cashHandoverTotal >= -100000000 && data.cashHandoverTotal <= 100000000
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function hasActiveParentAccount(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
         && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
@@ -479,6 +561,72 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(userId)
           && isValidId(accountId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && hasActiveParentAccount(userId);
+      }
+
+      // --- Subcollection: /users/{userId}/counterSales/{recordId} ---
+      match /counterSales/{recordId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(recordId)
+          && isOwner(userId)
+          && (resource == null || existing().ownerId == request.auth.uid)
+          && hasActiveParentAccount(userId);
+
+        allow list: if isSignedIn()
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(recordId)
+          && isValidCounterSaleRecord(incoming(), userId, recordId)
+          && isOwner(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasActiveParentAccount(userId);
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(recordId)
+          && isValidCounterSaleRecord(incoming(), userId, recordId)
+          && isOwner(userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasActiveParentAccount(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date',
+            'counter',
+            'cashSale',
+            'cardSale',
+            'entryFee',
+            'supermarket',
+            'photo',
+            'cafe',
+            'juice',
+            'popCorn',
+            'iceCream',
+            'necklace',
+            'sandArt',
+            'grossTotal',
+            'guideCommission',
+            'staffCommissionRate',
+            'staffCommission',
+            'emergencyFund',
+            'pettyCashTicketToSupermarket',
+            'netCounterSales',
+            'cashHandoverTotal',
+            'notes',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(recordId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid
           && hasActiveParentAccount(userId);

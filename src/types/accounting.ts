@@ -111,3 +111,38 @@ export interface StaffMember {
   active: boolean;
 }
 
+export type CounterKey =
+  | 'supermarket'
+  | 'photo'
+  | 'cafe'
+  | 'juice'
+  | 'popCorn'
+  | 'iceCream'
+  | 'necklace'
+  | 'sandArt';
+
+export interface CounterSaleRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  counter?: CounterKey; // Per-counter entry selection
+  cashSale?: number;
+  cardSale?: number;
+  entryFee?: number; // Strictly Supermarket only (0 for all other counters)
+  supermarket: number;
+  photo: number;
+  cafe: number;
+  juice: number;
+  popCorn: number;
+  iceCream: number;
+  necklace?: number;
+  sandArt?: number;
+  grossTotal: number;
+  guideCommission: number;
+  staffCommissionRate: number;
+  staffCommission: number;
+  emergencyFund: number;
+  pettyCashTicketToSupermarket: number; // Strictly Ticket Counter -> Supermarket Counter
+  netCounterSales: number;
+  cashHandoverTotal: number;
+  notes: string;
+}

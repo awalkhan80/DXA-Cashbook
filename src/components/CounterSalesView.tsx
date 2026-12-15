@@ -1,0 +1,970 @@
+import React, { useMemo, useState } from 'react';
+import { CounterKey, CounterSaleRecord, Transaction } from '../types/accounting';
+import {
+  COUNTER_DEFINITIONS,
+  CounterSaleFilterMode,
+  DEFAULT_STAFF_COMMISSION_RATE,
+  buildCounterSalesCsv,
+  computeSingleCounterEntry,
+  filterCounterSales,
+  getCounterDefinition,
+  getCounterLabel,
+  getRecordCounterKey,
+  hasStaffCommission,
+  isFixedStaffCommission,
+  isSupermarketCounter,
+  summarizeCounterSales,
+} from '../utils/counterSales';
+import { createClientRequestId } from '../services/firestoreLedger';
+import { getTodayIsoDate } from '../utils/multiEntryParser';
+import {
+  AlertTriangle,
+  ArrowDownUp,
+  ArrowRight,
+  Calendar,
+  CheckCircle2,
+  Download,
+  Edit3,
+  Filter,
+  Loader2,
+  RotateCcw,
+  Save,
+  Search,
+  Store,
+  Trash2,
+  X,
+} from 'lucide-react';
+
+interface CounterSalesViewProps {
+  records: CounterSaleRecord[];
+  onSaveRecord: (record: CounterSaleRecord) => Promise<void>;
+  onDeleteRecord: (recordId: string) => Promise<void>;
+  onAddTransaction?: (
+    tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
+    clientRequestId: string
+  ) => Promise<void>;
+  isCloudBusy?: boolean;
+}
+
+const fmt = (n: number) =>
+  (Number(n) || 0).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
+  records,
+  onSaveRecord,
+  onDeleteRecord,
+  onAddTransaction,
+  isCloudBusy = false,
+}) => {
+  const todayStr = getTodayIsoDate();
+
+  // Per-counter entry form state
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [date, setDate] = useState(todayStr);
+  const [counter, setCounter] = useState<CounterKey>('supermarket');
+  const [cashSale, setCashSale] = useState('');
+  const [cardSale, setCardSale] = useState('');
+  const [entryFee, setEntryFee] = useState('');
+  const [guideCommission, setGuideCommission] = useState('');
+  const [staffCommissionRate, setStaffCommissionRate] = useState(
+    String(DEFAULT_STAFF_COMMISSION_RATE)
+  );
+  const [emergencyFund, setEmergencyFund] = useState('');
+  const [pettyCashTicketToSupermarket, setPettyCashTicketToSupermarket] = useState('');
+  const [notes, setNotes] = useState('');
+  const [postPettyCashToCashbook, setPostPettyCashToCashbook] = useState(false);
+
+  const [isSaving, setIsSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Filter state
+  const [filterMonth, setFilterMonth] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [selectedCounter, setSelectedCounter] = useState<'all' | CounterKey>('all');
+  const [filterMode, setFilterMode] = useState<CounterSaleFilterMode>('all');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [search, setSearch] = useState('');
+
+  const showSupermarketFields = isSupermarketCounter(counter);
+  const showStaffCommission = hasStaffCommission(counter);
+  const lockStaffCommission = isFixedStaffCommission(counter);
+
+  const liveTotals = useMemo(
+    () =>
+      computeSingleCounterEntry({
+        counter,
+        cashSale: Number(cashSale) || 0,
+        cardSale: Number(cardSale) || 0,
+        entryFee: showSupermarketFields ? Number(entryFee) || 0 : 0,
+        guideCommission: Number(guideCommission) || 0,
+        staffCommissionRate:
+          staffCommissionRate.trim() === ''
+            ? DEFAULT_STAFF_COMMISSION_RATE
+            : Number(staffCommissionRate),
+        emergencyFund: Number(emergencyFund) || 0,
+        pettyCashTicketToSupermarket: showSupermarketFields
+          ? Number(pettyCashTicketToSupermarket) || 0
+          : 0,
+      }),
+    [
+      counter,
+      cashSale,
+      cardSale,
+      entryFee,
+      guideCommission,
+      staffCommissionRate,
+      emergencyFund,
+      pettyCashTicketToSupermarket,
+      showSupermarketFields,
+    ]
+  );
+
+  const filteredRecords = useMemo(
+    () =>
+      filterCounterSales(records, {
+        month: filterMonth,
+        dateFrom,
+        dateTo,
+        selectedCounter,
+        mode: filterMode,
+        search,
+        sortOrder,
+      }),
+    [records, filterMonth, dateFrom, dateTo, selectedCounter, filterMode, search, sortOrder]
+  );
+
+  const summary = useMemo(() => summarizeCounterSales(filteredRecords), [filteredRecords]);
+
+  const handleCounterChange = (next: CounterKey) => {
+    const def = getCounterDefinition(next);
+    setCounter(next);
+    setStaffCommissionRate(String(def.defaultStaffCommissionRate));
+    // Clear Supermarket-only fields when switching to another counter
+    if (!isSupermarketCounter(next)) {
+      setEntryFee('');
+      setPettyCashTicketToSupermarket('');
+      setPostPettyCashToCashbook(false);
+    }
+    setFormError(null);
+  };
+
+  const resetForm = () => {
+    const def = getCounterDefinition(counter);
+    setEditingId(null);
+    setDate(todayStr);
+    setCashSale('');
+    setCardSale('');
+    setEntryFee('');
+    setGuideCommission('');
+    setStaffCommissionRate(String(def.defaultStaffCommissionRate));
+    setEmergencyFund('');
+    setPettyCashTicketToSupermarket('');
+    setNotes('');
+    setPostPettyCashToCashbook(false);
+    setFormError(null);
+  };
+
+  const handleEditRow = (rec: CounterSaleRecord) => {
+    const recCounter = getRecordCounterKey(rec) || 'supermarket';
+    setEditingId(rec.id);
+    setDate(rec.date);
+    setCounter(recCounter);
+    setCashSale(
+      rec.cashSale !== undefined && rec.cashSale > 0
+        ? String(rec.cashSale)
+        : rec.cardSale === undefined && rec.grossTotal > 0
+          ? String(rec.grossTotal)
+          : ''
+    );
+    setCardSale(rec.cardSale && rec.cardSale > 0 ? String(rec.cardSale) : '');
+    setEntryFee(
+      isSupermarketCounter(recCounter) && rec.entryFee && rec.entryFee > 0
+        ? String(rec.entryFee)
+        : ''
+    );
+    setGuideCommission(rec.guideCommission > 0 ? String(rec.guideCommission) : '');
+    setStaffCommissionRate(String(rec.staffCommissionRate ?? DEFAULT_STAFF_COMMISSION_RATE));
+    setEmergencyFund(rec.emergencyFund > 0 ? String(rec.emergencyFund) : '');
+    setPettyCashTicketToSupermarket(
+      isSupermarketCounter(recCounter) && rec.pettyCashTicketToSupermarket > 0
+        ? String(rec.pettyCashTicketToSupermarket)
+        : ''
+    );
+    setNotes(rec.notes || '');
+    setPostPettyCashToCashbook(false);
+    setFormError(null);
+    setSuccessMsg(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSaving || isCloudBusy) return;
+    setFormError(null);
+    setSuccessMsg(null);
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+      setFormError('Please select a valid date.');
+      return;
+    }
+
+    if (
+      liveTotals.grossTotal <= 0 &&
+      liveTotals.guideCommission <= 0 &&
+      liveTotals.emergencyFund <= 0 &&
+      liveTotals.pettyCashTicketToSupermarket <= 0
+    ) {
+      setFormError('Enter a Cash Sale, Card Sale, Entry Fee, Commission, Fund, or Petty Cash amount.');
+      return;
+    }
+
+    const record: CounterSaleRecord = {
+      id: editingId || createClientRequestId('cs'),
+      date: date.trim(),
+      ...liveTotals,
+      notes: notes.trim().slice(0, 300),
+    };
+
+    setIsSaving(true);
+    try {
+      await onSaveRecord(record);
+
+      if (
+        !editingId &&
+        showSupermarketFields &&
+        postPettyCashToCashbook &&
+        onAddTransaction &&
+        record.pettyCashTicketToSupermarket > 0
+      ) {
+        await onAddTransaction(
+          {
+            date: record.date,
+            register: 'ticket_counter',
+            type: 'transfer',
+            sourceAccount: 'Ticket Counter Cash',
+            targetAccount: 'Supermarket Cash',
+            amount: record.pettyCashTicketToSupermarket,
+            description: `Counter Sales Petty Cash (Ticket Counter to Supermarket)${
+              record.notes ? ` — ${record.notes}` : ''
+            }`.slice(0, 300),
+            category: 'Inter-Register Transfer',
+            vatStatus: 'no_vat',
+            vatPercentage: 0,
+            vatAmount: 0,
+            totalPaid: record.pettyCashTicketToSupermarket,
+            referenceId: record.id,
+            createdBy: 'Counter Sales Module',
+          },
+          createClientRequestId('cspc')
+        );
+      }
+
+      const label = getCounterLabel(counter);
+      setSuccessMsg(
+        editingId
+          ? `Updated ${label} entry for ${record.date}.`
+          : `Saved ${label} entry for ${record.date} — Total AED ${fmt(record.grossTotal)}, Staff ${record.staffCommissionRate}% AED ${fmt(record.staffCommission)}.`
+      );
+      resetForm();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Could not save Counter Sales record.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const csv = buildCounterSalesCsv(filteredRecords);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `counter_sales_report_${filterMonth || dateFrom || todayStr}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const resetFilters = () => {
+    setFilterMonth('');
+    setDateFrom('');
+    setDateTo('');
+    setSelectedCounter('all');
+    setFilterMode('all');
+    setSearch('');
+  };
+
+  const hasActiveFilters = Boolean(
+    filterMonth || dateFrom || dateTo || selectedCounter !== 'all' || filterMode !== 'all' || search
+  );
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0">
+            <Store className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900">
+              Counter Sales &amp; Commissions
+            </h2>
+            <p className="text-xs text-slate-500">
+              Record each counter separately (Supermarket, Photo, Cafe, Juice, Pop Corn, Ice Cream, Necklace &amp; Sand Art). Entry Fee &amp; TC→SM Petty Cash apply to Supermarket only. Staff Commission: 5% (Supermarket/Photo), none (Cafe), fixed 50% (Juice, Pop Corn, Ice Cream, Necklace, Sand Art).
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleExportCsv}
+          disabled={filteredRecords.length === 0}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition whitespace-nowrap shrink-0 disabled:opacity-50"
+        >
+          <Download className="w-4 h-4 text-emerald-400" />
+          Export Report (CSV)
+        </button>
+      </div>
+
+      {/* Per-Counter Entry Form */}
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-emerald-600" />
+            {editingId
+              ? `Edit ${getCounterLabel(counter)} Entry`
+              : `Record Counter Sale — ${getCounterLabel(counter)}`}
+          </h3>
+          {editingId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+            >
+              <X className="w-3.5 h-3.5" />
+              Cancel Edit
+            </button>
+          )}
+        </div>
+
+        {/* Row 1: Date, Counter Dropdown, Cash Sale, Card Sale, (Entry Fee if Supermarket), Total */}
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 gap-3 ${
+            showSupermarketFields ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+          }`}
+        >
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Date *
+            </label>
+            <input
+              type="date"
+              required
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Counter Name *
+            </label>
+            <select
+              value={counter}
+              onChange={(e) => handleCounterChange(e.target.value as CounterKey)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-bold text-slate-900 focus:outline-none focus:bg-white focus:border-emerald-500"
+            >
+              {COUNTER_DEFINITIONS.map((c) => (
+                <option key={c.key} value={c.key}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Cash Sale (AED)
+            </label>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              placeholder="0.00"
+              value={cashSale}
+              onChange={(e) => setCashSale(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Card Sale (AED)
+            </label>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              placeholder="0.00"
+              value={cardSale}
+              onChange={(e) => setCardSale(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
+            />
+          </div>
+
+          {showSupermarketFields && (
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-emerald-700 mb-1">
+                Entry Fee (Supermarket)
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                placeholder="0.00"
+                value={entryFee}
+                onChange={(e) => setEntryFee(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-emerald-50/60 border border-emerald-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Total Sale
+            </label>
+            <div className="w-full px-3 py-2 rounded-xl bg-slate-900 text-emerald-300 text-sm font-bold text-right tabular-nums">
+              AED {fmt(liveTotals.grossTotal)}
+            </div>
+          </div>
+        </div>
+
+        {/* Row 2: Less Commissions, Staff Sales Commission (conditional), Emergency Fund, Petty Cash (Supermarket only) */}
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 ${
+            showSupermarketFields
+              ? 'lg:grid-cols-4'
+              : showStaffCommission
+                ? 'lg:grid-cols-3'
+                : 'lg:grid-cols-2'
+          }`}
+        >
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Less: Commissions To Guide
+            </label>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              placeholder="0.00"
+              value={guideCommission}
+              onChange={(e) => setGuideCommission(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
+            />
+          </div>
+
+          {showStaffCommission && (
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                Less: Staff Commission ({liveTotals.staffCommissionRate}%
+                {lockStaffCommission ? ' Fixed' : ''})
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-sm font-bold text-rose-800 text-right tabular-nums">
+                  AED {fmt(liveTotals.staffCommission)}
+                </div>
+                {lockStaffCommission ? (
+                  <div className="px-2.5 py-2 rounded-xl bg-slate-900 text-emerald-300 text-[11px] font-bold whitespace-nowrap">
+                    50% Fixed
+                  </div>
+                ) : (
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    max="100"
+                    title="Staff commission percentage"
+                    value={staffCommissionRate}
+                    onChange={(e) => setStaffCommissionRate(e.target.value)}
+                    className="w-16 px-2 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold text-center text-slate-800 focus:outline-none focus:border-emerald-500 tabular-nums"
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Less: Emergency Funds Saving
+            </label>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              placeholder="0.00"
+              value={emergencyFund}
+              onChange={(e) => setEmergencyFund(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
+            />
+          </div>
+
+          {showSupermarketFields && (
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1 flex items-center gap-1">
+                <span>Petty Cash</span>
+                <span className="text-[10px] font-bold text-amber-700 inline-flex items-center gap-0.5 normal-case">
+                  (Ticket Counter <ArrowRight className="w-2.5 h-2.5" /> Supermarket)
+                </span>
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                placeholder="0.00"
+                value={pettyCashTicketToSupermarket}
+                onChange={(e) => setPettyCashTicketToSupermarket(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-amber-50/60 border border-amber-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-amber-500 tabular-nums"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Live Totals Strip */}
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 text-xs">
+          <div>
+            <div className="text-[10px] uppercase font-semibold text-slate-500">Total Sale</div>
+            <div className="font-bold text-slate-900 tabular-nums">AED {fmt(liveTotals.grossTotal)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase font-semibold text-slate-500">Cash + Card</div>
+            <div className="font-semibold text-slate-700 tabular-nums">
+              {fmt(liveTotals.cashSale)} + {fmt(liveTotals.cardSale)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase font-semibold text-slate-500">Entry Fee</div>
+            <div className="font-bold text-emerald-700 tabular-nums">
+              {showSupermarketFields ? `AED ${fmt(liveTotals.entryFee)}` : 'N/A'}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase font-semibold text-slate-500">Less: Guide</div>
+            <div className="font-bold text-rose-700 tabular-nums">- {fmt(liveTotals.guideCommission)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase font-semibold text-slate-500">
+              Less: Staff {showStaffCommission ? `(${liveTotals.staffCommissionRate}%)` : '(N/A)'}
+            </div>
+            <div className="font-bold text-rose-700 tabular-nums">
+              {showStaffCommission ? `- ${fmt(liveTotals.staffCommission)}` : '—'}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase font-semibold text-slate-500">Net Counter Sales</div>
+            <div className="font-bold text-emerald-700 tabular-nums">AED {fmt(liveTotals.netCounterSales)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase font-semibold text-slate-500">Cash Handover</div>
+            <div className="font-bold text-slate-900 tabular-nums">AED {fmt(liveTotals.cashHandoverTotal)}</div>
+          </div>
+        </div>
+
+        {/* Notes + Optional Cashbook Transfer + Submit */}
+        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+          <input
+            type="text"
+            placeholder="Optional report notes (shift remarks, guide name, etc.)..."
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm text-slate-800 focus:outline-none focus:bg-white focus:border-emerald-500"
+          />
+
+          {!editingId &&
+            showSupermarketFields &&
+            onAddTransaction &&
+            liveTotals.pettyCashTicketToSupermarket > 0 && (
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={postPettyCashToCashbook}
+                  onChange={(e) => setPostPettyCashToCashbook(e.target.checked)}
+                  className="w-4 h-4 rounded border-amber-400 text-emerald-600"
+                />
+                Also post Ticket Counter → Supermarket transfer in Cashbook
+              </label>
+            )}
+
+          <button
+            type="submit"
+            disabled={isSaving || isCloudBusy}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0 disabled:opacity-60"
+          >
+            {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            {isSaving
+              ? 'Saving...'
+              : editingId
+                ? 'Update Entry'
+                : `Save ${getCounterLabel(counter)}`}
+          </button>
+        </div>
+
+        {formError && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{formError}</span>
+          </div>
+        )}
+        {successMsg && (
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              {successMsg}
+            </span>
+            <button type="button" onClick={() => setSuccessMsg(null)} className="underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+      </form>
+
+      {/* Filters Toolbar */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600">
+            <Filter className="w-4 h-4 text-emerald-600" />
+            Report Filters ({filteredRecords.length} of {records.length} records)
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+            >
+              <ArrowDownUp className="w-3.5 h-3.5 text-emerald-600" />
+              {sortOrder === 'asc' ? 'Date: Oldest First' : 'Date: Newest First'}
+            </button>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+          <div>
+            <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">Month</label>
+            <input
+              type="month"
+              value={filterMonth}
+              onChange={(e) => setFilterMonth(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">From Date</label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">To Date</label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">Counter</label>
+            <select
+              value={selectedCounter}
+              onChange={(e) => setSelectedCounter(e.target.value as 'all' | CounterKey)}
+              className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900"
+            >
+              <option value="all">All Counters</option>
+              {COUNTER_DEFINITIONS.map((c) => (
+                <option key={c.key} value={c.key}>
+                  {c.label} Only
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">Item Filter</label>
+            <select
+              value={filterMode}
+              onChange={(e) => setFilterMode(e.target.value as CounterSaleFilterMode)}
+              className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900"
+            >
+              <option value="all">All Records</option>
+              <option value="with_entry_fee">With Entry Fee</option>
+              <option value="with_commission">With Commission</option>
+              <option value="with_emergency">With Emergency Fund</option>
+              <option value="with_petty_cash">With Petty Cash (TC → SM)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">Search</label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                type="text"
+                placeholder="Counter, date, notes..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full pl-8 pr-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Total Counter Sales</div>
+          <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">AED {fmt(summary.grossTotal)}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Cash / Card</div>
+          <div className="mt-1 text-xs font-bold text-slate-800 tabular-nums">
+            {fmt(summary.cashSale)} / {fmt(summary.cardSale)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Entry Fee (SM)</div>
+          <div className="mt-1 text-base font-bold text-emerald-700 tabular-nums">AED {fmt(summary.entryFee)}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Guide + Staff Comm.</div>
+          <div className="mt-1 text-base font-bold text-rose-700 tabular-nums">
+            AED {fmt(summary.guideCommission + summary.staffCommission)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Emergency Funds</div>
+          <div className="mt-1 text-base font-bold text-amber-700 tabular-nums">AED {fmt(summary.emergencyFund)}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Cash Handover</div>
+          <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">AED {fmt(summary.cashHandoverTotal)}</div>
+        </div>
+      </div>
+
+      {/* Per-Counter Totals Breakdown */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+        <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
+          Counter-Wise Totals (Click to Filter)
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {COUNTER_DEFINITIONS.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              onClick={() => setSelectedCounter((prev) => (prev === c.key ? 'all' : c.key))}
+              className={`text-left p-3 rounded-xl border transition ${
+                selectedCounter === c.key
+                  ? 'bg-emerald-50 border-emerald-400'
+                  : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-600">
+                <span>{c.label}</span>
+                <span className="text-[10px] font-mono text-slate-400">
+                  {c.staffCommissionMode === 'none'
+                    ? '0%'
+                    : c.staffCommissionMode === 'fixed'
+                      ? '50%'
+                      : '5%'}
+                </span>
+              </div>
+              <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
+                AED {fmt(summary[c.key])}
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Report Table */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+          <h3 className="text-sm sm:text-base font-bold text-slate-900">
+            Counter Sales Report ({filteredRecords.length})
+          </h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1180px] text-xs border-collapse">
+            <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[10px] font-bold">
+              <tr>
+                <th className="border-b border-slate-200 px-3 py-2.5 text-left">Date</th>
+                <th className="border-b border-slate-200 px-3 py-2.5 text-left">Counter</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Cash Sale</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Card Sale</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Entry Fee</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Total Sale</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Guide Comm.</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Staff Comm.</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Emergency</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Petty (TC→SM)</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Net Sales</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Handover</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-left">Notes</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-center w-20">Action</th>
+              </tr>
+            </thead>
+            <tbody key={sortOrder} className="divide-y divide-slate-100">
+              {filteredRecords.length === 0 ? (
+                <tr>
+                  <td colSpan={14} className="py-10 text-center text-slate-400 text-xs">
+                    No Counter Sales records found for the selected filters.
+                  </td>
+                </tr>
+              ) : (
+                filteredRecords.map((rec) => {
+                  const recCounter = getRecordCounterKey(rec);
+                  return (
+                    <tr key={rec.id} className="hover:bg-slate-50/80">
+                      <td className="px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap tabular-nums">
+                        {rec.date}
+                      </td>
+                      <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">
+                        {getCounterLabel(recCounter)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">
+                        {fmt(rec.cashSale ?? 0)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">
+                        {fmt(rec.cardSale ?? 0)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono tabular-nums text-emerald-700">
+                        {isSupermarketCounter(recCounter) ? fmt(rec.entryFee ?? 0) : '—'}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
+                        {fmt(rec.grossTotal)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
+                        {fmt(rec.guideCommission)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
+                        {rec.staffCommissionRate > 0 ? (
+                          <span>
+                            {fmt(rec.staffCommission)}{' '}
+                            <span className="text-[10px] text-slate-400">({rec.staffCommissionRate}%)</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono text-amber-700 tabular-nums">
+                        {fmt(rec.emergencyFund)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono text-slate-800 tabular-nums">
+                        {isSupermarketCounter(recCounter) || rec.pettyCashTicketToSupermarket > 0
+                          ? fmt(rec.pettyCashTicketToSupermarket)
+                          : '—'}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                        {fmt(rec.netCounterSales)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
+                        {fmt(rec.cashHandoverTotal)}
+                      </td>
+                      <td className="px-2.5 py-2 text-slate-600 max-w-[160px] truncate" title={rec.notes}>
+                        {rec.notes || '—'}
+                      </td>
+                      <td className="px-2.5 py-2 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleEditRow(rec)}
+                          title="Edit entry"
+                          className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteRecord(rec.id)}
+                          title="Delete entry"
+                          className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 ml-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            {filteredRecords.length > 0 && (
+              <tfoot className="bg-slate-900 text-white font-bold text-xs">
+                <tr>
+                  <td className="px-3 py-2.5 uppercase" colSpan={2}>
+                    Total ({summary.recordCount} row(s))
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
+                    {fmt(summary.cashSale)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
+                    {fmt(summary.cardSale)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
+                    {fmt(summary.entryFee)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
+                    {fmt(summary.grossTotal)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                    {fmt(summary.guideCommission)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                    {fmt(summary.staffCommission)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-300">
+                    {fmt(summary.emergencyFund)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
+                    {fmt(summary.pettyCashTicketToSupermarket)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
+                    {fmt(summary.netCounterSales)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
+                    {fmt(summary.cashHandoverTotal)}
+                  </td>
+                  <td colSpan={2} />
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
