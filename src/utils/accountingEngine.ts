@@ -92,6 +92,7 @@ export function calculateBalances(transactions: Transaction[]) {
   let totalCounterCollections = 0;
   let totalTransfers = 0;
   let bankPaymentsTotal = 0;
+  let ownerCapitalPaidTotal = 0;
 
   const activeTransactions = Array.isArray(transactions) ? transactions.filter(t => t && t.status === 'posted') : [];
 
@@ -113,6 +114,10 @@ export function calculateBalances(transactions: Transaction[]) {
       if (t.type === 'expense') {
         bankPaymentsTotal += amt;
       }
+    } else if (t.register === 'general') {
+      if (t.type === 'expense') {
+        ownerCapitalPaidTotal += amt;
+      }
     }
 
     if (t.type === 'expense' && t.register !== 'bank_payment') {
@@ -133,7 +138,8 @@ export function calculateBalances(transactions: Transaction[]) {
     totalExpenses: Number(totalExpenses) || 0,
     totalCounterCollections: Number(totalCounterCollections) || 0,
     totalTransfers: Number(totalTransfers) || 0,
-    bankPaymentsTotal: Number(bankPaymentsTotal) || 0
+    bankPaymentsTotal: Number(bankPaymentsTotal) || 0,
+    ownerCapitalPaidTotal: Number(ownerCapitalPaidTotal) || 0
   };
 }
 

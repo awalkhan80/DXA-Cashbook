@@ -27,6 +27,7 @@ import {
 } from '../firebase';
 import {
   JournalEntryLine,
+  StaffMember,
   Transaction,
   TransactionType,
   VatStatus,
@@ -1090,3 +1091,106 @@ export async function importLegacyTransactionsToFirestore(
     alreadyCompletedEarlier: insertedCount === 0 && skippedDuplicateCount > 0,
   };
 }
+
+// ==========================================
+// Staff Directory (/users/{userId}/staff)
+// ==========================================
+
+export function subscribeToUserStaff(
+  uid: string,
+  onData: (staff: StaffMember[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = `users/${uid}/staff`;
+  const staffCol = collection(db, 'users', uid, 'staff');
+  const q = query(staffCol, where('ownerId', '==', uid), limit(250));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows: StaffMember[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: sanitizeFirestoreId(String(data.id || d.id), 'staff'),
+          name: sanitizeStr(data.name, 120, 'Staff Member'),
+          designation: String(data.designation || '').trim().slice(0, 80),
+          monthlySalary: Math.min(1000000, Math.max(0, Number(data.monthlySalary) || 0)),
+          active: data.active !== false,
+        };
+      });
+      rows.sort((a, b) => a.id.localeCompare(b.id));
+      onData(rows);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    }
+  );
+}
+
+export async function saveStaffMemberToFirestore(
+  uid: string,
+  member: StaffMember
+): Promise<StaffMember> {
+  const safeId = sanitizeFirestoreId(member.id || createClientRequestId('staff'), 'staff');
+  const path = `users/${uid}/staff/${safeId}`;
+  const docRef = doc(db, 'users', uid, 'staff', safeId);
+
+  const safeMember: StaffMember = {
+    id: safeId,
+    name: sanitizeStr(member.name, 120, 'Staff Member'),
+    designation: (String(member.designation || '').trim()).slice(0, 80),
+    monthlySalary: Math.min(1000000, Math.max(0, Math.round((Number(member.monthlySalary) || 0) * 100) / 100)),
+    active: member.active !== false,
+  };
+
+  try {
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      await updateDoc(docRef, {
+        name: safeMember.name,
+        designation: safeMember.designation,
+        monthlySalary: safeMember.monthlySalary,
+        active: safeMember.active,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        id: safeId,
+        ownerId: uid,
+        name: safeMember.name,
+        designation: safeMember.designation,
+        monthlySalary: safeMember.monthlySalary,
+        active: safeMember.active,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return safeMember;
+  } catch (error) {
+    handleFirestoreError(error, snapSafeOp(member.id), path);
+  }
+}
+
+function snapSafeOp(id?: string): OperationType {
+  return id ? OperationType.WRITE : OperationType.CREATE;
+}
+
+export async function deleteStaffMemberFromFirestore(
+  uid: string,
+  staffId: string
+): Promise<void> {
+  const safeId = sanitizeFirestoreId(staffId, 'staff');
+  const path = `users/${uid}/staff/${safeId}`;
+  const docRef = doc(db, 'users', uid, 'staff', safeId);
+  try {
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

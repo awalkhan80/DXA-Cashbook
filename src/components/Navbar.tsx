@@ -27,6 +27,7 @@ import {
   Table2,
   Ticket,
   UserCheck,
+  Users,
   Wifi,
   WifiOff,
   X,
@@ -108,6 +109,12 @@ const NAV_GROUPS: NavDropdownGroup[] = [
     label: 'Operations',
     icon: Landmark,
     items: [
+      {
+        id: 'payroll',
+        label: 'Staff Payroll',
+        description: 'Staff salaries, advances & owner capital',
+        icon: Users,
+      },
       {
         id: 'bank_payments',
         label: 'Bank Payments',

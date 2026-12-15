@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertCircle, CheckCircle2, CloudUpload, Loader2, RefreshCw } from 'lucide-react';
 import { auth, onAuthStateChanged } from './firebase';
-import { Transaction } from './types/accounting';
+import { StaffMember, Transaction } from './types/accounting';
 import { generateJournalEntries, exportToExcel } from './utils/accountingEngine';
 import { Navbar, CloudSaveStatus } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
@@ -16,12 +16,14 @@ import { AuditTestReportView } from './components/AuditTestReportView';
 import { TutorialView } from './components/TutorialView';
 import { AddTransactionModal } from './components/AddTransactionModal';
 import { MasterExcelSheetView, MasterSheetChangesPayload } from './components/MasterExcelSheetView';
+import { PayrollView } from './components/PayrollView';
 import { ExcelImportExportModal } from './components/ExcelImportExportModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { DeviceAuthScreen } from './components/DeviceAuthScreen';
 import { LocalImportModal } from './components/LocalImportModal';
 import { ConflictModal, ConflictState } from './components/ConflictModal';
 import { INITIAL_TRANSACTIONS } from './data/initialTransactions';
+import { mergeStaffDirectory } from './data/defaultStaff';
 import {
   CloudUserInfo,
   ConflictError,
@@ -31,6 +33,7 @@ import {
   clearRegisterInFirestore,
   createClientRequestId,
   createTransactionInFirestore,
+  deleteStaffMemberFromFirestore,
   deleteTransactionInFirestore,
   ensureUserAccountDoc,
   fetchAllUserTransactions,
@@ -39,7 +42,9 @@ import {
   isConnectivityOrTransientError,
   reverseTransactionInFirestore,
   sanitizeFirestoreId,
+  saveStaffMemberToFirestore,
   signOutFromGoogle,
+  subscribeToUserStaff,
   subscribeToUserTransactions,
   updateTransactionInFirestore,
 } from './services/firestoreLedger';
@@ -118,6 +123,13 @@ export default function App() {
   const transactions = useMemo(
     () => applyPendingQueueToTransactions(serverTransactions, pendingQueue),
     [serverTransactions, pendingQueue]
+  );
+
+  // Staff directory (preloaded 16 staff merged with saved Firestore profiles)
+  const [savedStaff, setSavedStaff] = useState<StaffMember[]>([]);
+  const staffMembers = useMemo(
+    () => mergeStaffDirectory(savedStaff),
+    [savedStaff]
   );
 
   const pendingSyncCount = useMemo(() => {
@@ -206,6 +218,7 @@ export default function App() {
 
     let cancelled = false;
     let unsubscribeSnapshot: (() => void) | null = null;
+    let unsubscribeStaff: (() => void) | null = null;
 
     void (async () => {
       try {
@@ -229,6 +242,17 @@ export default function App() {
             }
           }
         );
+
+        unsubscribeStaff = subscribeToUserStaff(
+          uid,
+          (rows) => {
+            if (cancelled) return;
+            setSavedStaff(rows);
+          },
+          () => {
+            // Gracefully keep preloaded default staff list if rules deploy is pending
+          }
+        );
       } catch (err) {
         if (cancelled) return;
         if (isConnectivityOrTransientError(err)) {
@@ -246,8 +270,57 @@ export default function App() {
       if (unsubscribeSnapshot) {
         unsubscribeSnapshot();
       }
+      if (unsubscribeStaff) {
+        unsubscribeStaff();
+      }
     };
   }, [authReady, uid]);
+
+  const handleSaveStaffMember = useCallback(
+    async (member: StaffMember) => {
+      setSavedStaff((prev) => {
+        const next = prev.filter((s) => s.id !== member.id);
+        return [...next, member];
+      });
+      if (!uid) return;
+      try {
+        await saveStaffMemberToFirestore(uid, member);
+      } catch (err) {
+        if (!isConnectivityOrTransientError(err)) {
+          setSaveErrorBanner(formatReadableFirestoreError(err));
+        }
+      }
+    },
+    [uid]
+  );
+
+  const handleDeleteStaffMember = useCallback(
+    async (staffId: string) => {
+      setSavedStaff((prev) => {
+        const exists = prev.find((s) => s.id === staffId);
+        if (exists) {
+          return prev.map((s) => (s.id === staffId ? { ...s, active: false } : s));
+        }
+        const defaultMatch = mergeStaffDirectory(prev).find((s) => s.id === staffId);
+        if (!defaultMatch) return prev;
+        return [...prev, { ...defaultMatch, active: false }];
+      });
+      if (!uid) return;
+      try {
+        const existing = mergeStaffDirectory(savedStaff).find((s) => s.id === staffId);
+        if (existing) {
+          await saveStaffMemberToFirestore(uid, { ...existing, active: false });
+        } else {
+          await deleteStaffMemberFromFirestore(uid, staffId);
+        }
+      } catch (err) {
+        if (!isConnectivityOrTransientError(err)) {
+          setSaveErrorBanner(formatReadableFirestoreError(err));
+        }
+      }
+    },
+    [uid, savedStaff]
+  );
 
   const reloadLedgerOnce = useCallback(async (): Promise<boolean> => {
     if (!uid) return false;
@@ -1297,6 +1370,18 @@ export default function App() {
             onReverseTransaction={handleReverseTransaction}
             onDeleteTransaction={(id) => void handleDeleteTransaction(id)}
             onClearTransactions={(reg) => void handleClearTransactions(reg)}
+          />
+        )}
+
+        {activeTab === 'payroll' && (
+          <PayrollView
+            transactions={transactions}
+            staffMembers={staffMembers}
+            onAddTransaction={handleAddTransaction}
+            onDeleteTransaction={handleDeleteTransaction}
+            onSaveStaffMember={handleSaveStaffMember}
+            onDeleteStaffMember={handleDeleteStaffMember}
+            isCloudBusy={isMutating || isFlushingQueue}
           />
         )}
 

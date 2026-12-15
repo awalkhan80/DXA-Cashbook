@@ -25,6 +25,8 @@ export const CATEGORY_OPTIONS_BY_TYPE: Record<TransactionType, string[]> = {
     'Photo Studio Supplies',
     'Utilities & Water',
     'Printing & Stationery',
+    'Staff Salary',
+    'Staff Advance',
     'Staff Salary & Advances',
     'Staff Sales Commission',
     'Marketing & Customer Reviews',
@@ -388,7 +390,7 @@ export function resolveDoubleEntryAccounts(
       : register === 'bank_payment'
         ? existingSourceAccount || 'Company Bank Account'
         : register === 'general'
-          ? 'General Cash'
+          ? existingSourceAccount || 'Capital From Owner'
           : 'Supermarket Cash';
 
   let sourceAccount = registerCash;

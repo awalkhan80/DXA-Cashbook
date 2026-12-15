@@ -196,6 +196,45 @@ service cloud.firestore {
         ));
     }
 
+    function isValidStaffMember(data, userId, staffId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'designation',
+          'monthlySalary',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'designation',
+          'monthlySalary',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == staffId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.designation is string
+        && data.designation.size() <= 80
+        && data.monthlySalary is number
+        && data.monthlySalary >= 0
+        && data.monthlySalary <= 1000000
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function hasActiveParentAccount(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
         && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
@@ -307,6 +346,54 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(userId)
           && isValidId(transactionId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && hasActiveParentAccount(userId);
+      }
+
+      // --- Subcollection: /users/{userId}/staff/{staffId} ---
+      match /staff/{staffId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(staffId)
+          && isOwner(userId)
+          && (resource == null || existing().ownerId == request.auth.uid)
+          && hasActiveParentAccount(userId);
+
+        allow list: if isSignedIn()
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(staffId)
+          && isValidStaffMember(incoming(), userId, staffId)
+          && isOwner(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasActiveParentAccount(userId);
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(staffId)
+          && isValidStaffMember(incoming(), userId, staffId)
+          && isOwner(userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasActiveParentAccount(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'designation',
+            'monthlySalary',
+            'active',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(staffId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid
           && hasActiveParentAccount(userId);

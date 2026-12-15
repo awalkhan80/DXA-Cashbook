@@ -95,3 +95,18 @@ export interface TestResultItem {
   status: 'Pass' | 'Fail' | 'Pending';
   result: string;
 }
+
+export type PayrollPaymentSourceKey =
+  | 'ticket_counter'
+  | 'supermarket'
+  | 'bank_payment'
+  | 'owner_capital';
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  designation: string;
+  monthlySalary: number;
+  active: boolean;
+}
+

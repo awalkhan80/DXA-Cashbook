@@ -4,6 +4,13 @@ import { after, before, test } from 'node:test';
 import { createCashbookApp } from '../server/app';
 import { DIRTY_DOZEN_CASES } from '../firestore.rules.test';
 import { INITIAL_TRANSACTIONS } from '../src/data/initialTransactions';
+import {
+  DEFAULT_STAFF_LIST,
+  PAYROLL_PAYMENT_SOURCES,
+  getPayrollPaymentSourceKey,
+  isPayrollTransaction,
+  mergeStaffDirectory,
+} from '../src/data/defaultStaff';
 import { calculateBalances, filterAndSummarizeCashFlow } from '../src/utils/accountingEngine';
 import {
   buildMasterSheetCreatePayload,
@@ -394,6 +401,47 @@ test('sortTransactionsByDate sorts strictly in ascending and descending chronolo
 
   const desc = sortTransactionsByDate(sample, 'desc').map((t) => t.id);
   assert.deepEqual(desc, ['d9', 'd5', 'd1b', 'd1a', 'n30']);
+});
+
+test('Staff Payroll defaults include all 16 staff and Capital From Owner tracks separately from cash drawers', () => {
+  assert.equal(DEFAULT_STAFF_LIST.length, 16);
+  const names = DEFAULT_STAFF_LIST.map((s) => s.name);
+  assert.ok(names.includes('Awal Khan'));
+  assert.ok(names.includes('Noman Khan'));
+  assert.ok(names.includes('Zahir'));
+
+  const ownerSource = PAYROLL_PAYMENT_SOURCES.find((s) => s.key === 'owner_capital');
+  assert.equal(ownerSource?.label, 'Capital From Owner');
+  assert.equal(ownerSource?.register, 'general');
+  assert.equal(ownerSource?.sourceAccount, 'Capital From Owner');
+
+  const merged = mergeStaffDirectory([
+    { id: 'staff_01', name: 'Awal Khan', designation: 'Manager', monthlySalary: 4000, active: true },
+  ]);
+  assert.equal(merged.find((s) => s.id === 'staff_01')?.designation, 'Manager');
+  assert.equal(merged.length, 16);
+
+  const salaryTx: Transaction = {
+    ...INITIAL_TRANSACTIONS[0],
+    id: 'pay_owner_1',
+    date: '2026-12-15',
+    register: 'general',
+    type: 'expense',
+    sourceAccount: 'Capital From Owner',
+    targetAccount: 'Staff Salary',
+    category: 'Staff Salary',
+    amount: 2500,
+    supplierName: 'Awal Khan',
+    referenceId: 'Manager',
+    status: 'posted',
+  };
+  assert.equal(isPayrollTransaction(salaryTx), true);
+  assert.equal(getPayrollPaymentSourceKey(salaryTx), 'owner_capital');
+
+  const bal = calculateBalances([salaryTx]);
+  assert.equal(bal.ticketCounterCash, 0);
+  assert.equal(bal.supermarketCash, 0);
+  assert.equal(bal.ownerCapitalPaidTotal, 2500);
 });
 
 

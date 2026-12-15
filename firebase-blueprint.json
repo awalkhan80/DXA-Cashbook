@@ -211,6 +211,67 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Simple staff directory record holding name, designation, and optional default monthly salary.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Staff identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Staff member display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "designation": {
+          "type": "string",
+          "description": "Job title or designation (e.g. Driver, Manager, Cashier).",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "monthlySalary": {
+          "type": "number",
+          "description": "Optional default monthly basic salary in AED."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether staff member is currently active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "designation",
+        "monthlySalary",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -225,6 +286,12 @@
         "$ref": "#/entities/Transaction"
       },
       "description": "Double-entry cashbook transactions owned by the user."
+    },
+    "/users/{userId}/staff/{staffId}": {
+      "schema": {
+        "$ref": "#/entities/StaffMember"
+      },
+      "description": "Staff directory for simple salary and advance payroll owned by the user."
     }
   }
 }
