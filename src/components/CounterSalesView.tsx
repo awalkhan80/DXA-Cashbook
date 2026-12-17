@@ -4,6 +4,8 @@ import {
   COUNTER_DEFINITIONS,
   CounterSaleFilterMode,
   DEFAULT_STAFF_COMMISSION_RATE,
+  STAFF_COMMISSION_PERCENT_PRESETS,
+  StaffCommissionInputMode,
   buildCounterSalesCsv,
   computeSingleCounterEntry,
   computeSupermarketCarryForwardMap,
@@ -12,7 +14,6 @@ import {
   getCounterLabel,
   getRecordCounterKey,
   hasStaffCommission,
-  isFixedStaffCommission,
   isSupermarketCounter,
   round2,
   summarizeCounterSales,
@@ -76,9 +77,11 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   const [cardSale, setCardSale] = useState('');
   const [entryFee, setEntryFee] = useState('');
   const [guideCommission, setGuideCommission] = useState('');
+  const [staffCommissionMode, setStaffCommissionMode] = useState<StaffCommissionInputMode>('none');
   const [staffCommissionRate, setStaffCommissionRate] = useState(
     String(DEFAULT_STAFF_COMMISSION_RATE)
   );
+  const [staffCommissionAmount, setStaffCommissionAmount] = useState('');
   const [emergencyFund, setEmergencyFund] = useState('');
   const [pettyCashTicketToSupermarket, setPettyCashTicketToSupermarket] = useState('');
   const [openingCarryForwardInput, setOpeningCarryForwardInput] = useState('');
@@ -101,7 +104,6 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
 
   const showSupermarketFields = isSupermarketCounter(counter);
   const showStaffCommission = hasStaffCommission(counter);
-  const lockStaffCommission = isFixedStaffCommission(counter);
 
   const liveTotals = useMemo(
     () =>
@@ -111,10 +113,10 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
         cardSale: Number(cardSale) || 0,
         entryFee: showSupermarketFields ? Number(entryFee) || 0 : 0,
         guideCommission: Number(guideCommission) || 0,
+        staffCommissionMode: showSupermarketFields ? 'none' : staffCommissionMode,
         staffCommissionRate:
-          staffCommissionRate.trim() === ''
-            ? DEFAULT_STAFF_COMMISSION_RATE
-            : Number(staffCommissionRate),
+          staffCommissionRate.trim() === '' ? 0 : Number(staffCommissionRate),
+        staffCommissionAmount: Number(staffCommissionAmount) || 0,
         emergencyFund: Number(emergencyFund) || 0,
         pettyCashTicketToSupermarket: showSupermarketFields
           ? Number(pettyCashTicketToSupermarket) || 0
@@ -126,7 +128,9 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       cardSale,
       entryFee,
       guideCommission,
+      staffCommissionMode,
       staffCommissionRate,
+      staffCommissionAmount,
       emergencyFund,
       pettyCashTicketToSupermarket,
       showSupermarketFields,
@@ -198,10 +202,22 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     return smCarryMap.get(smFiltered[smFiltered.length - 1].id)?.closingCarryForward ?? 0;
   }, [filteredRecords, smCarryMap]);
 
+  const applyDefaultStaffCommissionForCounter = (targetCounter: CounterKey) => {
+    const def = getCounterDefinition(targetCounter);
+    if (def.defaultStaffCommissionRate > 0) {
+      setStaffCommissionMode('percent');
+      setStaffCommissionRate(String(def.defaultStaffCommissionRate));
+      setStaffCommissionAmount('');
+    } else {
+      setStaffCommissionMode('none');
+      setStaffCommissionRate('0');
+      setStaffCommissionAmount('');
+    }
+  };
+
   const handleCounterChange = (next: CounterKey) => {
-    const def = getCounterDefinition(next);
     setCounter(next);
-    setStaffCommissionRate(String(def.defaultStaffCommissionRate));
+    applyDefaultStaffCommissionForCounter(next);
     // Clear Supermarket-only fields when switching to another counter
     if (!isSupermarketCounter(next)) {
       setEntryFee('');
@@ -213,14 +229,13 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   };
 
   const resetForm = () => {
-    const def = getCounterDefinition(counter);
     setEditingId(null);
     setDate(todayStr);
     setCashSale('');
     setCardSale('');
     setEntryFee('');
     setGuideCommission('');
-    setStaffCommissionRate(String(def.defaultStaffCommissionRate));
+    applyDefaultStaffCommissionForCounter(counter);
     setEmergencyFund('');
     setPettyCashTicketToSupermarket('');
     setOpeningCarryForwardInput('');
@@ -248,7 +263,23 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
         : ''
     );
     setGuideCommission(rec.guideCommission > 0 ? String(rec.guideCommission) : '');
-    setStaffCommissionRate(String(rec.staffCommissionRate ?? DEFAULT_STAFF_COMMISSION_RATE));
+    if (isSupermarketCounter(recCounter)) {
+      setStaffCommissionMode('none');
+      setStaffCommissionRate('0');
+      setStaffCommissionAmount('');
+    } else if (rec.staffCommissionRate > 0) {
+      setStaffCommissionMode('percent');
+      setStaffCommissionRate(String(rec.staffCommissionRate));
+      setStaffCommissionAmount('');
+    } else if (rec.staffCommission > 0) {
+      setStaffCommissionMode('amount');
+      setStaffCommissionRate('0');
+      setStaffCommissionAmount(String(rec.staffCommission));
+    } else {
+      setStaffCommissionMode('none');
+      setStaffCommissionRate('0');
+      setStaffCommissionAmount('');
+    }
     setEmergencyFund(rec.emergencyFund > 0 ? String(rec.emergencyFund) : '');
     setPettyCashTicketToSupermarket(
       isSupermarketCounter(recCounter) && rec.pettyCashTicketToSupermarket > 0
@@ -283,6 +314,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     if (
       liveTotals.grossTotal <= 0 &&
       liveTotals.guideCommission <= 0 &&
+      liveTotals.staffCommission <= 0 &&
       liveTotals.emergencyFund <= 0 &&
       liveTotals.pettyCashTicketToSupermarket <= 0 &&
       !hasManualOpeningCarryForward
@@ -411,7 +443,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               Counter Sales &amp; Commissions
             </h2>
             <p className="text-xs text-slate-500">
-              Supermarket: Cash + Card sale, Cash + Petty Cash minus Entry Fee &amp; Guide Commission = Cash Balance in Hand (Carry Forward). Less: Staff Commission (5%) applies only to Photo; 0% in Supermarket &amp; Cafe; fixed 50% in Juice, Pop Corn, Ice Cream, Necklace &amp; Sand Art.
+              Supermarket: Cash + Card sale, Cash + Petty Cash minus Entry Fee &amp; Guide Commission = Cash Balance in Hand (Carry Forward). Staff Commission offers customizable options (None, Fixed AED Amount, or Custom %); Juice, Pop Corn, Ice Cream, Necklace &amp; Sand Art default to 50%.
             </p>
           </div>
         </div>
@@ -592,28 +624,94 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           {showStaffCommission && (
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
-                Less: Staff Commission ({liveTotals.staffCommissionRate}%
-                {lockStaffCommission ? ' Fixed' : ''})
+                Less: Staff Commission (Customizable)
               </label>
-              <div className="flex items-center gap-2">
-                <div className="flex-1 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-sm font-bold text-rose-800 text-right tabular-nums">
-                  AED {fmt(liveTotals.staffCommission)}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <select
+                    value={staffCommissionMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as StaffCommissionInputMode;
+                      setStaffCommissionMode(nextMode);
+                      if (nextMode === 'none') {
+                        setStaffCommissionRate('0');
+                        setStaffCommissionAmount('');
+                      } else if (nextMode === 'amount') {
+                        setStaffCommissionRate('0');
+                        if (!staffCommissionAmount && liveTotals.staffCommission > 0) {
+                          setStaffCommissionAmount(String(liveTotals.staffCommission));
+                        }
+                      } else if (nextMode === 'percent') {
+                        setStaffCommissionAmount('');
+                        const defRate = getCounterDefinition(counter).defaultStaffCommissionRate;
+                        if ((Number(staffCommissionRate) || 0) <= 0 && defRate > 0) {
+                          setStaffCommissionRate(String(defRate));
+                        }
+                      }
+                    }}
+                    className="flex-1 px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold text-slate-900 focus:outline-none focus:bg-white focus:border-emerald-500"
+                  >
+                    <option value="none">No Staff Commission (0)</option>
+                    <option value="amount">Custom Amount (AED)</option>
+                    <option value="percent">Custom Percentage (%)</option>
+                  </select>
+
+                  {staffCommissionMode === 'amount' && (
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="any"
+                      min="0"
+                      placeholder="AED 0.00"
+                      value={staffCommissionAmount}
+                      onChange={(e) => setStaffCommissionAmount(e.target.value)}
+                      className="w-28 px-2.5 py-2 rounded-xl bg-rose-50/70 border border-rose-300 text-sm font-bold text-rose-900 text-right focus:outline-none focus:bg-white focus:border-rose-500 tabular-nums"
+                    />
+                  )}
+
+                  {staffCommissionMode === 'percent' && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="100"
+                        placeholder="%"
+                        title="Custom staff commission %"
+                        value={staffCommissionRate}
+                        onChange={(e) => setStaffCommissionRate(e.target.value)}
+                        className="w-16 px-2 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold text-center text-slate-900 focus:outline-none focus:border-emerald-500 tabular-nums"
+                      />
+                      <span className="px-2.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800 whitespace-nowrap tabular-nums">
+                        AED {fmt(liveTotals.staffCommission)}
+                      </span>
+                    </div>
+                  )}
+
+                  {staffCommissionMode === 'none' && (
+                    <div className="px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-500 whitespace-nowrap tabular-nums">
+                      AED 0.00
+                    </div>
+                  )}
                 </div>
-                {lockStaffCommission ? (
-                  <div className="px-2.5 py-2 rounded-xl bg-slate-900 text-emerald-300 text-[11px] font-bold whitespace-nowrap">
-                    50% Fixed
+
+                {staffCommissionMode === 'percent' && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {STAFF_COMMISSION_PERCENT_PRESETS.filter((p) => p > 0).map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setStaffCommissionRate(String(pct))}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                          Number(staffCommissionRate) === pct
+                            ? 'bg-slate-900 text-emerald-300 border-slate-900'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    ))}
                   </div>
-                ) : (
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="100"
-                    title="Staff commission percentage"
-                    value={staffCommissionRate}
-                    onChange={(e) => setStaffCommissionRate(e.target.value)}
-                    className="w-16 px-2 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold text-center text-slate-800 focus:outline-none focus:border-emerald-500 tabular-nums"
-                  />
                 )}
               </div>
             </div>
@@ -767,10 +865,15 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
             </div>
             <div>
               <div className="text-[10px] uppercase font-semibold text-slate-500">
-                Less: Staff {showStaffCommission ? `(${liveTotals.staffCommissionRate}%)` : '(N/A)'}
+                Less: Staff{' '}
+                {liveTotals.staffCommissionRate > 0
+                  ? `(${liveTotals.staffCommissionRate}%)`
+                  : liveTotals.staffCommission > 0
+                    ? '(Custom AED)'
+                    : '(None)'}
               </div>
               <div className="font-bold text-rose-700 tabular-nums">
-                {showStaffCommission ? `- ${fmt(liveTotals.staffCommission)}` : '—'}
+                {liveTotals.staffCommission > 0 ? `- ${fmt(liveTotals.staffCommission)}` : '—'}
               </div>
             </div>
             <div>
@@ -1009,7 +1112,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                       ? '0%'
                       : c.staffCommissionMode === 'fixed'
                         ? '50%'
-                        : '5%'}
+                        : 'Custom'}
                   </span>
                 </div>
                 <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
@@ -1142,10 +1245,12 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                         {fmt(rec.guideCommission)}
                       </td>
                       <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
-                        {rec.staffCommissionRate > 0 ? (
+                        {rec.staffCommission > 0 ? (
                           <span>
                             {fmt(rec.staffCommission)}{' '}
-                            <span className="text-[10px] text-slate-400">({rec.staffCommissionRate}%)</span>
+                            <span className="text-[10px] text-slate-400">
+                              {rec.staffCommissionRate > 0 ? `(${rec.staffCommissionRate}%)` : '(Fixed AED)'}
+                            </span>
                           </span>
                         ) : (
                           <span className="text-slate-300">—</span>

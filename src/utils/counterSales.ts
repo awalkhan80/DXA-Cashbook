@@ -5,14 +5,16 @@ export interface CounterDefinition {
   label: string;
   /** Default staff commission percentage */
   defaultStaffCommissionRate: number;
-  /** 'none' = hidden/0%, 'fixed' = locked percentage, 'editable' = user may adjust */
-  staffCommissionMode: 'none' | 'fixed' | 'editable';
+  /** 'none' = disabled (Supermarket), 'fixed' = 50% default (customizable), 'custom' = 0% default (customizable) */
+  staffCommissionMode: 'none' | 'fixed' | 'custom';
 }
+
+export type StaffCommissionInputMode = 'none' | 'percent' | 'amount';
 
 export const COUNTER_DEFINITIONS: CounterDefinition[] = [
   { key: 'supermarket', label: 'Supermarket', defaultStaffCommissionRate: 0, staffCommissionMode: 'none' },
-  { key: 'photo', label: 'Photo', defaultStaffCommissionRate: 5, staffCommissionMode: 'editable' },
-  { key: 'cafe', label: 'Cafe', defaultStaffCommissionRate: 0, staffCommissionMode: 'none' },
+  { key: 'photo', label: 'Photo', defaultStaffCommissionRate: 0, staffCommissionMode: 'custom' },
+  { key: 'cafe', label: 'Cafe', defaultStaffCommissionRate: 0, staffCommissionMode: 'custom' },
   { key: 'juice', label: 'Juice', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
   { key: 'popCorn', label: 'Pop Corn', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
   { key: 'iceCream', label: 'Ice Cream', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
@@ -20,7 +22,9 @@ export const COUNTER_DEFINITIONS: CounterDefinition[] = [
   { key: 'sandArt', label: 'Sand Art', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
 ];
 
-export const DEFAULT_STAFF_COMMISSION_RATE = 5;
+export const DEFAULT_STAFF_COMMISSION_RATE = 0;
+
+export const STAFF_COMMISSION_PERCENT_PRESETS = [0, 5, 10, 15, 20, 25, 50] as const;
 
 export function getCounterDefinition(key?: CounterKey): CounterDefinition {
   return (
@@ -51,7 +55,6 @@ export function getEffectiveStaffCommissionRate(
 ): number {
   const def = getCounterDefinition(counter);
   if (def.staffCommissionMode === 'none') return 0;
-  if (def.staffCommissionMode === 'fixed') return def.defaultStaffCommissionRate; // strictly 50%
   if (requestedRate === undefined || !Number.isFinite(requestedRate)) {
     return def.defaultStaffCommissionRate;
   }
@@ -83,7 +86,9 @@ export function computeSingleCounterEntry(input: {
   cardSale: number;
   entryFee?: number;
   guideCommission: number;
+  staffCommissionMode?: StaffCommissionInputMode;
   staffCommissionRate?: number;
+  staffCommissionAmount?: number;
   emergencyFund: number;
   pettyCashTicketToSupermarket?: number;
 }): {
@@ -119,10 +124,38 @@ export function computeSingleCounterEntry(input: {
     ? Math.max(0, round2(input.pettyCashTicketToSupermarket || 0))
     : 0;
 
-  const staffCommissionRate = getEffectiveStaffCommissionRate(counter, input.staffCommissionRate);
   // Sales Total = Cash Sale + Card Sale
   const grossTotal = round2(cashSale + cardSale);
-  const staffCommission = round2((grossTotal * staffCommissionRate) / 100);
+
+  let staffCommissionRate = 0;
+  let staffCommission = 0;
+
+  if (!allowEntryFee) {
+    const reqAmount = Math.max(0, round2(input.staffCommissionAmount || 0));
+    const hasExplicitRate =
+      input.staffCommissionRate !== undefined && Number.isFinite(input.staffCommissionRate);
+    const effectiveRate = getEffectiveStaffCommissionRate(counter, input.staffCommissionRate);
+
+    let resolvedMode: StaffCommissionInputMode;
+    if (input.staffCommissionMode) {
+      resolvedMode = input.staffCommissionMode;
+    } else if ((!hasExplicitRate || effectiveRate <= 0) && reqAmount > 0) {
+      resolvedMode = 'amount';
+    } else if (effectiveRate > 0) {
+      resolvedMode = 'percent';
+    } else {
+      resolvedMode = 'none';
+    }
+
+    if (resolvedMode === 'amount') {
+      staffCommissionRate = 0;
+      staffCommission = reqAmount;
+    } else if (resolvedMode === 'percent') {
+      staffCommissionRate = effectiveRate;
+      staffCommission = round2((grossTotal * staffCommissionRate) / 100);
+    }
+  }
+
   // Supermarket Cash Balance in Hand = (Cash Sale + Petty Cash) - Entry Fee - Guide Commission - Emergency Fund
   // Other counters: Cash Sale - Guide Commission - Staff Commission - Emergency Fund
   const cashHandoverTotal = allowEntryFee
@@ -216,6 +249,7 @@ export function computeCounterSaleTotals(input: {
   sandArt?: number;
   guideCommission: number;
   staffCommissionRate?: number;
+  staffCommissionAmount?: number;
   emergencyFund: number;
   pettyCashTicketToSupermarket: number;
 }): {
@@ -256,7 +290,9 @@ export function computeCounterSaleTotals(input: {
   const grossTotal = round2(
     supermarket + photo + cafe + juice + popCorn + iceCream + necklace + sandArt
   );
-  const staffCommission = round2((grossTotal * staffCommissionRate) / 100);
+  const customAmt = Math.max(0, round2(input.staffCommissionAmount || 0));
+  const staffCommission =
+    staffCommissionRate > 0 ? round2((grossTotal * staffCommissionRate) / 100) : customAmt;
   const netCounterSales = round2(grossTotal - guideCommission - staffCommission - emergencyFund);
   const cashHandoverTotal = round2(netCounterSales + pettyCashTicketToSupermarket);
 

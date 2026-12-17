@@ -1344,14 +1344,23 @@ export function subscribeToUserCounterSales(
           rawCounter === 'sandArt';
 
         if (hasSingleCounter && rawCounter) {
+          const savedRate =
+            data.staffCommissionRate === undefined ? undefined : Number(data.staffCommissionRate);
+          const savedAmt = Number(data.staffCommission) || 0;
           const single = computeSingleCounterEntry({
             counter: rawCounter,
             cashSale: Number(data.cashSale) || 0,
             cardSale: Number(data.cardSale) || 0,
             entryFee: Number(data.entryFee) || 0,
             guideCommission: Number(data.guideCommission) || 0,
-            staffCommissionRate:
-              data.staffCommissionRate === undefined ? undefined : Number(data.staffCommissionRate),
+            staffCommissionMode:
+              savedRate !== undefined && savedRate <= 0
+                ? savedAmt > 0
+                  ? 'amount'
+                  : 'none'
+                : undefined,
+            staffCommissionRate: savedRate,
+            staffCommissionAmount: savedAmt,
             emergencyFund: Number(data.emergencyFund) || 0,
             pettyCashTicketToSupermarket: Number(data.pettyCashTicketToSupermarket) || 0,
           });
@@ -1381,7 +1390,8 @@ export function subscribeToUserCounterSales(
           sandArt: Number(data.sandArt) || 0,
           guideCommission: Number(data.guideCommission) || 0,
           staffCommissionRate:
-            data.staffCommissionRate === undefined ? 5 : Number(data.staffCommissionRate),
+            data.staffCommissionRate === undefined ? 0 : Number(data.staffCommissionRate),
+          staffCommissionAmount: Number(data.staffCommission) || 0,
           emergencyFund: Number(data.emergencyFund) || 0,
           pettyCashTicketToSupermarket: Number(data.pettyCashTicketToSupermarket) || 0,
         });
@@ -1424,7 +1434,14 @@ export async function saveCounterSaleToFirestore(
           cardSale: Number(record.cardSale) || 0,
           entryFee: Number(record.entryFee) || 0,
           guideCommission: record.guideCommission,
+          staffCommissionMode:
+            record.staffCommissionRate <= 0
+              ? record.staffCommission > 0
+                ? 'amount'
+                : 'none'
+              : 'percent',
           staffCommissionRate: record.staffCommissionRate,
+          staffCommissionAmount: record.staffCommission,
           emergencyFund: record.emergencyFund,
           pettyCashTicketToSupermarket: record.pettyCashTicketToSupermarket,
         }),
@@ -1444,6 +1461,7 @@ export async function saveCounterSaleToFirestore(
           sandArt: record.sandArt,
           guideCommission: record.guideCommission,
           staffCommissionRate: record.staffCommissionRate,
+          staffCommissionAmount: record.staffCommission,
           emergencyFund: record.emergencyFund,
           pettyCashTicketToSupermarket: record.pettyCashTicketToSupermarket,
         }),

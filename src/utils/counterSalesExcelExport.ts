@@ -22,10 +22,10 @@ function formatExcelDate(dateStr: string): string {
   return `${day}-${monthName}-${year}`;
 }
 
-function getCommissionRuleLabel(mode: 'none' | 'fixed' | 'editable'): string {
+function getCommissionRuleLabel(mode: 'none' | 'fixed' | 'custom'): string {
   if (mode === 'none') return 'No Staff Comm. (0%)';
-  if (mode === 'fixed') return '50% Fixed';
-  return '5% Standard';
+  if (mode === 'fixed') return '50% Default (Custom)';
+  return 'Customizable (AED / %)';
 }
 
 export interface CounterSalesExportOptions {
@@ -816,7 +816,11 @@ export async function createCounterSalesExcelWorkbook(
     const rowVals: (string | number)[] = [
       formatExcelDate(rec.date),
       getCounterLabel(cKey),
-      rec.staffCommissionRate > 0 ? `${round2(rec.staffCommissionRate)}%` : '0%',
+      rec.staffCommissionRate > 0
+        ? `${round2(rec.staffCommissionRate)}%`
+        : rec.staffCommission > 0
+          ? 'Fixed AED'
+          : '0%',
       round2(rec.cashSale ?? 0),
       round2(rec.cardSale ?? 0),
       isSm ? round2(rec.entryFee ?? 0) : 0,

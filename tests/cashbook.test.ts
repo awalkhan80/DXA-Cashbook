@@ -515,13 +515,15 @@ test('Counter Sales computes counters, staff commission rules, emergency fund, p
     popCorn: 100,
     iceCream: 400,
     guideCommission: 150,
+    staffCommissionRate: 0,
+    staffCommissionAmount: 125,
     emergencyFund: 100,
     pettyCashTicketToSupermarket: 250,
   });
 
   assert.equal(d1.grossTotal, 2500);
-  assert.equal(d1.staffCommissionRate, 5);
-  assert.equal(d1.staffCommission, 125); // 5% of 2500
+  assert.equal(d1.staffCommissionRate, 0);
+  assert.equal(d1.staffCommission, 125); // custom fixed AED amount
   assert.equal(d1.netCounterSales, 2125); // 2500 - 150 - 125 - 100
   assert.equal(d1.cashHandoverTotal, 2375); // 2125 + 250
 
@@ -536,6 +538,8 @@ test('Counter Sales computes counters, staff commission rules, emergency fund, p
     emergencyFund: 0,
     pettyCashTicketToSupermarket: 0,
   });
+  assert.equal(d2.staffCommissionRate, 0);
+  assert.equal(d2.staffCommission, 0);
 
   const recs = [
     { id: 'cs_1', date: '2026-12-01', ...d1, notes: 'Guide Ali' },
@@ -552,7 +556,7 @@ test('Counter Sales computes counters, staff commission rules, emergency fund, p
 
   const sum = summarizeCounterSales(recs);
   assert.equal(sum.grossTotal, 3500);
-  assert.equal(sum.staffCommission, 175);
+  assert.equal(sum.staffCommission, 125);
   assert.equal(sum.recordCount, 2);
 
   const csv = buildCounterSalesCsv(recs);
@@ -561,7 +565,7 @@ test('Counter Sales computes counters, staff commission rules, emergency fund, p
   assert.ok(csv.includes('TOTAL'));
 });
 
-test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry Forward, and 5% Staff Comm is Photo-only', () => {
+test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry Forward, and Staff Comm is customizable', () => {
   const sm1 = computeSingleCounterEntry({
     counter: 'supermarket',
     cashSale: 1000,
@@ -617,8 +621,8 @@ test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry 
   assert.equal(manualCarryMap.get('cs_sm_2')?.previousCarryForward, 1250);
   assert.equal(manualCarryMap.get('cs_sm_2')?.closingCarryForward, 1550);
 
-  // Photo is the ONLY counter with 5% Staff Commission
-  const photo = computeSingleCounterEntry({
+  // Photo defaults to 0 (no forced 5% calculation) and supports custom AED amount or custom %
+  const photoDefault = computeSingleCounterEntry({
     counter: 'photo',
     cashSale: 600,
     cardSale: 400,
@@ -626,37 +630,59 @@ test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry 
     emergencyFund: 0,
   });
   assert.equal(hasStaffCommission('photo'), true);
-  assert.equal(photo.staffCommissionRate, 5);
-  assert.equal(photo.staffCommission, 50); // 5% of 1000
-  assert.equal(photo.entryFee, 0);
+  assert.equal(photoDefault.staffCommissionRate, 0);
+  assert.equal(photoDefault.staffCommission, 0);
 
-  const cafe = computeSingleCounterEntry({
+  const photoCustomAmt = computeSingleCounterEntry({
+    counter: 'photo',
+    cashSale: 600,
+    cardSale: 400,
+    guideCommission: 50,
+    staffCommissionMode: 'amount',
+    staffCommissionAmount: 120,
+    emergencyFund: 0,
+  });
+  assert.equal(photoCustomAmt.staffCommissionRate, 0);
+  assert.equal(photoCustomAmt.staffCommission, 120);
+  assert.equal(photoCustomAmt.cashHandoverTotal, 430); // 600 - 50 - 120
+
+  const photoCustomPct = computeSingleCounterEntry({
+    counter: 'photo',
+    cashSale: 600,
+    cardSale: 400,
+    guideCommission: 50,
+    staffCommissionMode: 'percent',
+    staffCommissionRate: 12,
+    emergencyFund: 0,
+  });
+  assert.equal(photoCustomPct.staffCommissionRate, 12);
+  assert.equal(photoCustomPct.staffCommission, 120); // 12% of 1000
+
+  // Cafe defaults to 0% and can be customized if needed
+  const cafeDefault = computeSingleCounterEntry({
     counter: 'cafe',
     cashSale: 500,
     cardSale: 200,
     entryFee: 100, // ignored
     guideCommission: 0,
-    staffCommissionRate: 15, // forced to 0% for Cafe
     emergencyFund: 0,
   });
-  assert.equal(cafe.entryFee, 0);
-  assert.equal(cafe.staffCommissionRate, 0);
-  assert.equal(cafe.staffCommission, 0);
-  assert.equal(cafe.grossTotal, 700);
-  assert.equal(cafe.netCounterSales, 700);
+  assert.equal(cafeDefault.entryFee, 0);
+  assert.equal(cafeDefault.staffCommissionRate, 0);
+  assert.equal(cafeDefault.staffCommission, 0);
 
+  // 5 counters default to 50% when rate is omitted, and also allow custom overrides
   for (const fixedKey of ['juice', 'popCorn', 'necklace', 'sandArt', 'iceCream'] as const) {
-    const entry = computeSingleCounterEntry({
+    const defaultEntry = computeSingleCounterEntry({
       counter: fixedKey,
       cashSale: 300,
       cardSale: 100,
       guideCommission: 0,
-      staffCommissionRate: 5, // must stay strictly 50%
       emergencyFund: 0,
     });
-    assert.equal(entry.staffCommissionRate, 50, `${fixedKey} should be fixed 50%`);
-    assert.equal(entry.staffCommission, 200, `${fixedKey} staff commission should be 50% of 400`);
-    assert.equal(entry.entryFee, 0);
+    assert.equal(defaultEntry.staffCommissionRate, 50, `${fixedKey} should default to 50%`);
+    assert.equal(defaultEntry.staffCommission, 200);
+    assert.equal(defaultEntry.entryFee, 0);
   }
 });
 
@@ -670,6 +696,15 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
     emergencyFund: 50,
     pettyCashTicketToSupermarket: 200,
   });
+  const photo = computeSingleCounterEntry({
+    counter: 'photo',
+    cashSale: 600,
+    cardSale: 400,
+    guideCommission: 0,
+    staffCommissionMode: 'amount',
+    staffCommissionAmount: 140,
+    emergencyFund: 0,
+  });
   const sandArt = computeSingleCounterEntry({
     counter: 'sandArt',
     cashSale: 300,
@@ -680,6 +715,7 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
 
   const recs = [
     { id: 'cs_sm_1', date: '2026-12-15', ...sm, notes: 'Morning shift' },
+    { id: 'cs_ph_1', date: '2026-12-15', ...photo, notes: 'Fixed AED staff comm' },
     { id: 'cs_sa_1', date: '2026-12-15', ...sandArt, notes: 'Evening shift' },
   ];
 
@@ -687,6 +723,7 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
   assert.equal(breakdown.length, 8);
   assert.equal(breakdown.find((b) => b.key === 'supermarket')?.grossTotal, 1500);
   assert.equal(breakdown.find((b) => b.key === 'supermarket')?.staffCommission, 0);
+  assert.equal(breakdown.find((b) => b.key === 'photo')?.staffCommission, 140);
   assert.equal(breakdown.find((b) => b.key === 'sandArt')?.staffCommission, 200);
 
   const wb = await createCounterSalesExcelWorkbook(recs, { filterSummary: 'Dec 2026' });
@@ -703,6 +740,11 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
   assert.equal(summarySheet.getCell('F22').value, 1200); // Cash + Petty Cash
   assert.equal(summarySheet.getCell('J22').value, 750); // Day Cash Balance in Hand
   assert.equal(summarySheet.getCell('L22').value, 750); // Carry Forward Balance
+
+  const logSheet = wb.getWorksheet('Detailed Entry Log')!;
+  // Photo is cs_ph_1 (row 5), Supermarket cs_sm_1 (row 7), or sorted by id
+  const logCommBadges = [5, 6, 7].map((r) => logSheet.getCell(`C${r}`).value);
+  assert.ok(logCommBadges.includes('Fixed AED'));
 
   const buf = await wb.xlsx.writeBuffer();
   assert.ok(buf.byteLength > 4000);
