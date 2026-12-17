@@ -30,7 +30,7 @@ export const AuditTestReportView: React.FC = () => {
 
         <button
           onClick={handleRunTests}
-          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm transition shadow-md shadow-indigo-900/20 flex items-center"
+          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm transition shadow-md flex items-center"
         >
           <Play className="w-4 h-4 mr-2" /> Run Automated Test Suite (Tests 1-15)
         </button>

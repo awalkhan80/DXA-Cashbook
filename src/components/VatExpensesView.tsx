@@ -278,7 +278,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
             <button
               type="submit"
               disabled={isSaving}
-              className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-md shadow-rose-900/20 inline-flex items-center justify-center gap-2"
+              className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-md inline-flex items-center justify-center gap-2"
             >
               {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
               {isSaving ? 'Saving...' : 'Post Expense Entry'}

@@ -100,7 +100,7 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
             <h4 className="font-semibold text-slate-800 mb-1">Upload Excel Accounting Workbook</h4>
             <p className="text-xs text-slate-500 mb-4">Supports .xlsx files with monthly tabs, ticket counter &amp; supermarket registers</p>
 
-            <label className="inline-flex items-center px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs cursor-pointer transition shadow-sm">
+            <label className="inline-flex items-center px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-medium text-xs cursor-pointer transition shadow-sm">
               <span>Choose Excel File</span>
               <input type="file" accept=".xlsx, .xls" onChange={handleFileUpload} className="hidden" />
             </label>
@@ -210,7 +210,7 @@ export const ExcelImportExportModal: React.FC<ExcelImportExportModalProps> = ({
                 <button
                   onClick={() => void handleConfirmImport()}
                   disabled={rowsToImport.length === 0 || isSaving}
-                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 disabled:opacity-50 text-white font-semibold text-xs hover:bg-emerald-500 shadow-sm"
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 disabled:opacity-50 text-white font-semibold text-xs hover:bg-indigo-600 shadow-sm"
                 >
                   {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   {isSaving ? 'Saving...' : `Confirm Import (${rowsToImport.length} items)`}

@@ -227,7 +227,7 @@ export const ChartOfAccountsView: React.FC<ChartOfAccountsViewProps> = ({
             setErrorMsg(null);
             setSuccessMsg(null);
           }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs sm:text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
           New Account
@@ -292,7 +292,7 @@ export const ChartOfAccountsView: React.FC<ChartOfAccountsViewProps> = ({
             <button
               type="submit"
               disabled={isSaving}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-60"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-bold transition disabled:opacity-60"
             >
               {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
               Create Account
@@ -468,7 +468,7 @@ export const ChartOfAccountsView: React.FC<ChartOfAccountsViewProps> = ({
                               type="button"
                               disabled={isSaving}
                               onClick={() => void handleSaveEdit(acc)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-500"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500 text-white text-[11px] font-bold hover:bg-indigo-600"
                             >
                               <Check className="w-3 h-3" /> Save
                             </button>

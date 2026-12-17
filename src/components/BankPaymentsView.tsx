@@ -633,7 +633,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
             onClick={() => excelInputRef.current?.click()}
             className="text-left group rounded-2xl border-2 border-dashed border-emerald-200 hover:border-emerald-500 bg-emerald-50/40 hover:bg-emerald-50/80 p-4 sm:p-5 transition flex items-start gap-4 disabled:opacity-60"
           >
-            <div className="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
+            <div className="w-12 h-12 rounded-xl bg-indigo-500 text-white flex items-center justify-center shrink-0 shadow-sm group-hover:scale-105 transition-transform">
               {isParsingExcel ? (
                 <Loader2 className="w-6 h-6 animate-spin" />
               ) : (
@@ -935,7 +935,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
                 type="button"
                 disabled={selectedStagedRows.length === 0 || isSavingBatch || isCloudBusy}
                 onClick={handleApproveAndSaveStaged}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center shadow-sm"
+                className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center shadow-sm"
               >
                 {isSavingBatch || isCloudBusy ? (
                   <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
@@ -1156,7 +1156,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
                 type="checkbox"
                 checked={includeReversed}
                 onChange={(e) => setIncludeReversed(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                className="rounded border-slate-300 text-blue-600 focus:ring-indigo-500"
               />
               <span>Include Reversed</span>
             </label>

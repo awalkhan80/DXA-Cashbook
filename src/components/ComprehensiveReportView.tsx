@@ -276,7 +276,7 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
           <button
             type="button"
             onClick={handleExportFormattedDesertExtreme}
-            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs sm:text-sm transition shadow-sm flex items-center justify-center"
+            className="px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-semibold text-xs sm:text-sm transition shadow-sm flex items-center justify-center"
           >
             <FileSpreadsheet className="w-4 h-4 mr-1.5 shrink-0" />
             Export Filtered Ledger (AED)
@@ -433,7 +433,7 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
                   type="checkbox"
                   checked={includeReversed}
                   onChange={(e) => setIncludeReversed(e.target.checked)}
-                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-indigo-500"
                 />
                 <span>Include Reversed</span>
               </label>
@@ -460,7 +460,7 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
                   onClick={() => toggleCategoryChip(cat)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
                     active
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                      ? 'bg-indigo-500 text-white border-emerald-600 shadow-sm'
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >

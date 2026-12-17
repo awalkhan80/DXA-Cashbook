@@ -118,7 +118,7 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
             )}
             <button
               onClick={onOpenAddModal}
-              className="flex-1 sm:flex-none justify-center px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs sm:text-sm transition shadow-sm flex items-center whitespace-nowrap shrink-0"
+              className="flex-1 sm:flex-none justify-center px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-semibold text-xs sm:text-sm transition shadow-sm flex items-center whitespace-nowrap shrink-0"
             >
               <PlusCircle className="w-4 h-4 mr-1.5 shrink-0" /> Add Entry
             </button>

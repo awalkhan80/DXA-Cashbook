@@ -132,7 +132,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
           <button
             type="button"
             onClick={onDismiss}
-            className="mt-1 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+            className="mt-1 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-600 text-slate-950 font-bold"
           >
             Done
           </button>

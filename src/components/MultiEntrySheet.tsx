@@ -569,7 +569,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
             <button
               type="button"
               onClick={() => handleAddRows(1)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold transition whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" /> Add Row
             </button>
@@ -672,7 +672,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                         onChange={(e) => updateRowField(row.rowKey, 'date', e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'date')}
                         onPaste={(e) => handleDateCellPaste(e, row.rowKey, rowIndex)}
-                        className={`w-full h-9 px-2 text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 tabular-nums ${
+                        className={`w-full h-9 px-2 text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 tabular-nums ${
                           err?.col === 'date'
                             ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
                             : 'bg-transparent text-slate-800'
@@ -689,7 +689,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                           updateRowField(row.rowKey, 'register', e.target.value as EntryRegister)
                         }
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'register')}
-                        className="w-full h-9 px-2 bg-transparent text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500"
+                        className="w-full h-9 px-2 bg-transparent text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500"
                       >
                         <option value="ticket_counter">Ticket Counter</option>
                         <option value="supermarket">Supermarket</option>
@@ -706,7 +706,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                           updateRowField(row.rowKey, 'type', e.target.value as TransactionType)
                         }
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'type')}
-                        className="w-full h-9 px-2 bg-transparent text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500"
+                        className="w-full h-9 px-2 bg-transparent text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500"
                       >
                         <option value="expense">Expense</option>
                         <option value="receipt">Receipt / Sale</option>
@@ -730,7 +730,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                         onChange={(e) => updateRowField(row.rowKey, 'category', e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'category')}
                         onPaste={(e) => handleCellPaste(e, rowIndex)}
-                        className="w-full h-9 px-2 bg-transparent text-xs text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500"
+                        className="w-full h-9 px-2 bg-transparent text-xs text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500"
                       />
                       <datalist id={catListId}>
                         {catOptions.map((cat) => (
@@ -749,7 +749,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                         onChange={(e) => updateRowField(row.rowKey, 'description', e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'description')}
                         onPaste={(e) => handleCellPaste(e, rowIndex)}
-                        className="w-full h-9 px-2.5 bg-transparent text-xs text-slate-900 font-medium focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500"
+                        className="w-full h-9 px-2.5 bg-transparent text-xs text-slate-900 font-medium focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500"
                       />
                     </td>
 
@@ -766,7 +766,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
                         onChange={(e) => updateRowField(row.rowKey, 'amount', e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'amount')}
                         onPaste={(e) => handleCellPaste(e, rowIndex)}
-                        className={`w-full h-9 px-2.5 text-right text-xs font-mono font-semibold focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 tabular-nums ${
+                        className={`w-full h-9 px-2.5 text-right text-xs font-mono font-semibold focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 tabular-nums ${
                           err?.col === 'amount'
                             ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
                             : isCashIn
@@ -946,7 +946,7 @@ export const MultiEntrySheet: React.FC<MultiEntrySheetProps> = ({
             type="button"
             disabled={isSaving}
             onClick={() => void performBatchSave()}
-            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs sm:text-sm hover:bg-emerald-500 shadow-sm transition disabled:opacity-60 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-500 text-white font-semibold text-xs sm:text-sm hover:bg-indigo-600 shadow-sm transition disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
             {isSaving

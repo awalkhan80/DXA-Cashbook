@@ -355,7 +355,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <header
       ref={navContainerRef}
-      className="bg-slate-900 text-white shadow-xl sticky top-0 z-40 border-b border-slate-800"
+      className="bg-slate-900 text-white sticky top-0 z-40 border-b border-slate-800"
     >
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
         {/* Top Row: Brand, Device Status, Save Confirmation & Actions */}
@@ -365,11 +365,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             onClick={() => handleSelectTab('dashboard')}
             className="flex items-center space-x-2.5 sm:space-x-3 min-w-0 text-left"
           >
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center shadow-lg shadow-emerald-500/30 shrink-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-indigo-500 flex items-center justify-center shadow-lg shrink-0">
               <Store className="w-5 h-5 sm:w-6 sm:h-6 text-slate-950 font-bold" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-bold tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-300 bg-clip-text text-transparent truncate">
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-white truncate">
                 CashLedger Pro
               </h1>
               <p className="hidden sm:block text-xs text-slate-400">
@@ -412,7 +412,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="hidden md:flex items-center space-x-2">
               <button
                 onClick={onOpenAddModal}
-                className="inline-flex items-center px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-sm transition shadow-sm shadow-emerald-900/40"
+                className="inline-flex items-center px-3.5 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-600 text-white font-medium text-sm transition shadow-sm"
               >
                 <PlusCircle className="w-4 h-4 mr-2" />
                 New Transaction
@@ -494,7 +494,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           <button
             onClick={onOpenAddModal}
-            className="inline-flex items-center justify-center px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition shadow-sm shrink-0"
+            className="inline-flex items-center justify-center px-3 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-600 text-white font-semibold text-xs transition shadow-sm shrink-0"
           >
             <PlusCircle className="w-3.5 h-3.5 mr-1 shrink-0" />
             New
