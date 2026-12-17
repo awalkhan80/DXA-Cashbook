@@ -284,7 +284,7 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
             <button
               type="button"
               onClick={onOpenAddModal}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-bold transition whitespace-nowrap shrink-0"
             >
               <PlusCircle className="w-4 h-4" />
               New Transaction
@@ -563,7 +563,7 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
             onClick={() => setActiveTopicId(sec.id)}
             className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
               activeTopicId === sec.id
-                ? 'bg-emerald-600 text-white'
+                ? 'bg-indigo-500 text-white'
                 : 'text-slate-600 hover:bg-slate-100'
             }`}
           >

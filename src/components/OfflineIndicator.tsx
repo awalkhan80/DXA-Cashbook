@@ -64,7 +64,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
         <button
           type="button"
           onClick={onSyncNow}
-          className="ml-1 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition"
+          className="ml-1 px-2 py-0.5 rounded-md bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-[11px] transition"
         >
           Sync Now
         </button>

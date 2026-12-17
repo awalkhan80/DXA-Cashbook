@@ -84,8 +84,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Welcome Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-6 md:p-8 text-white border border-slate-800 shadow-xl relative overflow-hidden">
-        <div className="absolute right-0 top-0 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
+      <div className="bg-slate-900 rounded-2xl p-6 md:p-8 text-white border border-slate-800 relative overflow-hidden">
         <div className="relative z-10 max-w-3xl">
           <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-3 flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -101,7 +100,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={onOpenAddModal}
-              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition shadow-lg shadow-emerald-900/30 flex items-center whitespace-nowrap shrink-0"
+              className="px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-semibold text-sm transition shadow-lg flex items-center whitespace-nowrap shrink-0"
             >
               <PlusCircle className="w-4 h-4 mr-2 shrink-0" /> Record Transaction
             </button>
@@ -118,7 +117,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenMasterSheet}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm transition flex items-center whitespace-nowrap shrink-0"
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm border border-slate-600 transition flex items-center whitespace-nowrap shrink-0"
               >
                 <Table2 className="w-4 h-4 mr-2 shrink-0" /> Master Sheet (Edit All)
               </button>
@@ -126,7 +125,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('bank_payments')}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm transition flex items-center whitespace-nowrap shrink-0"
+              className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm border border-slate-600 transition flex items-center whitespace-nowrap shrink-0"
             >
               <Landmark className="w-4 h-4 mr-2 shrink-0" /> Bank Payments Module
             </button>
@@ -241,7 +240,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 onClick={() => setFlowFilter('cash_in')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
                   flowFilter === 'cash_in'
-                    ? 'bg-emerald-600 text-white shadow-sm'
+                    ? 'bg-indigo-500 text-white shadow-sm'
                     : 'text-emerald-700 hover:bg-emerald-50'
                 }`}
               >

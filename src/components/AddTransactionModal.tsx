@@ -784,7 +784,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                       type="button"
                       disabled={isSavingStaffDraft}
                       onClick={() => void handleSaveStaffDraft()}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold disabled:opacity-60"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-600 text-white text-[11px] font-bold disabled:opacity-60"
                     >
                       {isSavingStaffDraft ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -963,7 +963,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               type="submit"
               disabled={isSaving}
               form="transaction-modal-form"
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-xs sm:text-sm hover:bg-emerald-500 shadow-sm transition disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-500 text-white font-semibold text-xs sm:text-sm hover:bg-indigo-600 shadow-sm transition disabled:opacity-60"
             >
               {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
               {isSaving

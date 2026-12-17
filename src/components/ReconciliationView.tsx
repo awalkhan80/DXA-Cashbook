@@ -435,7 +435,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                   <option value="supermarket">Force: Supermarket</option>
                 </select>
 
-                <label className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs sm:text-sm cursor-pointer transition shadow-sm">
+                <label className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-semibold text-xs sm:text-sm cursor-pointer transition shadow-sm">
                   <Upload className="w-4 h-4 mr-2 shrink-0" />
                   <span>{parsedWorkbook ? 'Upload Different Sheet' : 'Select Excel Workbook'}</span>
                   <input
@@ -597,7 +597,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                         onClick={() => setDiffFilter('missing_in_db')}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                           diffFilter === 'missing_in_db'
-                            ? 'bg-emerald-600 text-white'
+                            ? 'bg-indigo-500 text-white'
                             : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                         }`}
                       >
@@ -665,7 +665,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                           type="button"
                           disabled={approvedItems.length === 0 || isCloudBusy}
                           onClick={() => setIsConfirmModalOpen(true)}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition shadow-sm flex items-center"
+                          className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition shadow-sm flex items-center"
                         >
                           {isCloudBusy ? (
                             <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
@@ -1100,7 +1100,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleRecordAdjustment('surplus')}
-                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition shadow-sm"
+                    className="px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-semibold text-sm transition shadow-sm"
                   >
                     Record Cash Surplus Adjustment
                   </button>
@@ -1168,7 +1168,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                 type="button"
                 disabled={isCloudBusy}
                 onClick={() => void handleConfirmApplyToDatabase()}
-                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-sm transition flex items-center"
+                className="px-5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 disabled:opacity-50 text-white font-semibold text-sm transition flex items-center"
               >
                 {isCloudBusy && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}
                 Confirm &amp; Update Database

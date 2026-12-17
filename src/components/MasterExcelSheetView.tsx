@@ -697,7 +697,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
               type="button"
               disabled={isSaving || isCloudBusy || diffSummary.totalPendingChanges === 0}
               onClick={() => void handleSaveAllChanges()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0"
             >
               {isSaving ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -746,7 +746,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                 onClick={() => setFlowFilter('cash_in')}
                 className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
                   flowFilter === 'cash_in'
-                    ? 'bg-emerald-600 text-white shadow-sm'
+                    ? 'bg-indigo-500 text-white shadow-sm'
                     : 'text-emerald-700'
                 }`}
               >
@@ -1031,7 +1031,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           onBlur={() => handleDateBlur(entry)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'date')}
                           onPaste={(e) => handleDateCellPaste(e, entry)}
-                          className={`w-full h-9 px-2 text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums ${
+                          className={`w-full h-9 px-2 text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:cursor-not-allowed tabular-nums ${
                             rowError?.col === 'date'
                               ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
                               : 'bg-transparent text-slate-800'
@@ -1052,7 +1052,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                             )
                           }
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'register')}
-                          className="w-full h-9 px-2 bg-transparent text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed"
+                          className="w-full h-9 px-2 bg-transparent text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:cursor-not-allowed"
                         >
                           <option value="ticket_counter">Ticket Counter</option>
                           <option value="supermarket">Supermarket</option>
@@ -1070,7 +1070,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                             updateCell(entry, 'type', e.target.value as TransactionType)
                           }
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'type')}
-                          className="w-full h-9 px-2 bg-transparent text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed"
+                          className="w-full h-9 px-2 bg-transparent text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:cursor-not-allowed"
                         >
                           <option value="expense">Expense</option>
                           <option value="receipt">Receipt / Sale</option>
@@ -1094,7 +1094,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           onChange={(e) => updateCell(entry, 'category', e.target.value)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'category')}
                           onPaste={handleCellPaste}
-                          className="w-full h-9 px-2 bg-transparent text-xs text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed"
+                          className="w-full h-9 px-2 bg-transparent text-xs text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:cursor-not-allowed"
                         />
                         <datalist id={catListId}>
                           {catOptions.map((c) => (
@@ -1117,7 +1117,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           onChange={(e) => updateCell(entry, 'description', e.target.value)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'description')}
                           onPaste={handleCellPaste}
-                          className="w-full h-9 px-2.5 bg-transparent text-xs font-medium text-slate-900 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed"
+                          className="w-full h-9 px-2.5 bg-transparent text-xs font-medium text-slate-900 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:cursor-not-allowed"
                         />
                       </td>
 
@@ -1131,7 +1131,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           onChange={(e) => updateCell(entry, 'supplierOrRef', e.target.value)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'supplierOrRef')}
                           onPaste={handleCellPaste}
-                          className="w-full h-9 px-2 bg-transparent text-xs text-slate-700 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed"
+                          className="w-full h-9 px-2 bg-transparent text-xs text-slate-700 focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:cursor-not-allowed"
                         />
                       </td>
 
@@ -1148,7 +1148,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           onChange={(e) => updateCell(entry, 'amount', e.target.value)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'amount')}
                           onPaste={handleCellPaste}
-                          className={`w-full h-9 px-2 text-right text-xs font-mono font-bold focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums ${
+                          className={`w-full h-9 px-2 text-right text-xs font-mono font-bold focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:cursor-not-allowed tabular-nums ${
                             rowError?.col === 'amount'
                               ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
                               : isIn
@@ -1170,7 +1170,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                           value={r.vatAmount}
                           onChange={(e) => updateCell(entry, 'vatAmount', e.target.value)}
                           onKeyDown={(e) => handleCellKeyDown(e, idx, 'vatAmount')}
-                          className={`w-full h-9 px-2 text-right text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-emerald-500 disabled:cursor-not-allowed tabular-nums ${
+                          className={`w-full h-9 px-2 text-right text-xs font-mono focus:outline-none focus:bg-white focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:cursor-not-allowed tabular-nums ${
                             rowError?.col === 'vatAmount'
                               ? 'bg-rose-100/80 text-rose-800 ring-2 ring-inset ring-rose-500'
                               : 'bg-transparent text-slate-700'

@@ -224,7 +224,7 @@ export const BankCollectionsView: React.FC<BankCollectionsViewProps> = ({ transa
             <button
               type="submit"
               disabled={isSaving}
-              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-md shadow-emerald-900/20 inline-flex items-center justify-center gap-2"
+              className="w-full py-3 rounded-xl bg-indigo-500 hover:bg-indigo-600 disabled:opacity-60 text-white font-semibold text-sm transition shadow-md inline-flex items-center justify-center gap-2"
             >
               {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
               {isSaving ? 'Saving...' : 'Post Counter Collection'}

@@ -453,7 +453,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
             type="button"
             onClick={() => void handleExportExcel()}
             disabled={filteredRecords.length === 0 || isExportingExcel}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition whitespace-nowrap disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-bold shadow-sm transition whitespace-nowrap disabled:opacity-50"
           >
             {isExportingExcel ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -915,7 +915,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           <button
             type="submit"
             disabled={isSaving || isCloudBusy}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             {isSaving

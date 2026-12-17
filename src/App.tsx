@@ -1245,7 +1245,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 font-sans antialiased selection:bg-emerald-500 selection:text-white pb-12 overflow-x-hidden">
+    <div className="min-h-screen bg-slate-100 text-slate-900 font-sans antialiased selection:bg-indigo-500 selection:text-white pb-12 overflow-x-hidden">
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -1379,7 +1379,7 @@ export default function App() {
               type="button"
               disabled={isMutating || isFlushingQueue}
               onClick={() => void handleLoadBaselineLedger()}
-              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-xs sm:text-sm transition shrink-0"
+              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 disabled:opacity-60 text-white font-bold text-xs sm:text-sm transition shrink-0"
             >
               {isMutating ? (
                 <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
