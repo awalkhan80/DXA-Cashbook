@@ -35,7 +35,11 @@ import {
   VatStatus,
 } from '../types/accounting';
 import { calculateBalances, generateJournalEntries } from '../utils/accountingEngine';
-import { computeCounterSaleTotals, computeSingleCounterEntry } from '../utils/counterSales';
+import {
+  computeCounterSaleTotals,
+  computeSingleCounterEntry,
+  getCounterLabel,
+} from '../utils/counterSales';
 
 const WRITE_BATCH_CHUNK_SIZE = 400;
 const PENDING_WRITES_WAIT_TIMEOUT_MS = 8000;
@@ -1352,6 +1356,7 @@ export function subscribeToUserCounterSales(
             cashSale: Number(data.cashSale) || 0,
             cardSale: Number(data.cardSale) || 0,
             entryFee: Number(data.entryFee) || 0,
+            dailyWages: Number(data.dailyWages) || 0,
             guideCommission: Number(data.guideCommission) || 0,
             staffCommissionMode:
               savedRate !== undefined && savedRate <= 0
@@ -1433,6 +1438,7 @@ export async function saveCounterSaleToFirestore(
           cashSale: Number(record.cashSale) || 0,
           cardSale: Number(record.cardSale) || 0,
           entryFee: Number(record.entryFee) || 0,
+          dailyWages: Number(record.dailyWages) || 0,
           guideCommission: record.guideCommission,
           staffCommissionMode:
             record.staffCommissionRate <= 0
@@ -1485,8 +1491,37 @@ export async function saveCounterSaleToFirestore(
         cashSale: safeRecord.cashSale ?? 0,
         cardSale: safeRecord.cardSale ?? 0,
         entryFee: safeRecord.entryFee ?? 0,
+        dailyWages: safeRecord.dailyWages ?? 0,
       }
     : {};
+
+  if (safeRecord.counter) {
+    try {
+      const dupQuery = query(
+        collection(db, 'users', uid, 'counterSales'),
+        where('ownerId', '==', uid),
+        where('date', '==', safeRecord.date),
+        limit(50)
+      );
+      const existingSameDate = await getDocs(dupQuery);
+      const duplicateDoc = existingSameDate.docs.find((d) => {
+        if (d.id === safeId) return false;
+        const dData = d.data() as Record<string, unknown>;
+        if (dData.counter) return dData.counter === safeRecord.counter;
+        return (Number(dData[safeRecord.counter!]) || 0) > 0;
+      });
+      if (duplicateDoc) {
+        throw new Error(
+          `${getCounterLabel(safeRecord.counter)} already has an entry for ${safeRecord.date}. Edit the existing entry instead of creating a duplicate.`
+        );
+      }
+    } catch (dupErr) {
+      if (dupErr instanceof Error && dupErr.message.includes('already has an entry')) {
+        throw dupErr;
+      }
+      // Allow offline/cache fallback if query is temporarily unavailable
+    }
+  }
 
   try {
     const snap = await getDoc(docRef);

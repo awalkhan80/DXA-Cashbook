@@ -128,6 +128,7 @@ export interface CounterSaleRecord {
   cashSale?: number;
   cardSale?: number;
   entryFee?: number; // Strictly Supermarket only (0 for all other counters)
+  dailyWages?: number; // Strictly Supermarket only (minus from cash)
   supermarket: number;
   photo: number;
   cafe: number;

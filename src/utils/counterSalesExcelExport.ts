@@ -3,6 +3,7 @@ import { CounterKey, CounterSaleRecord } from '../types/accounting';
 import {
   COUNTER_DEFINITIONS,
   computeSupermarketCarryForwardMap,
+  deductGuideBeforeStaffCommission,
   getCounterLabel,
   getRecordCounterKey,
   isSupermarketCounter,
@@ -22,9 +23,13 @@ function formatExcelDate(dateStr: string): string {
   return `${day}-${monthName}-${year}`;
 }
 
-function getCommissionRuleLabel(mode: 'none' | 'fixed' | 'custom'): string {
+function getCommissionRuleLabel(mode: 'none' | 'fixed' | 'custom', key: CounterKey): string {
   if (mode === 'none') return 'No Staff Comm. (0%)';
-  if (mode === 'fixed') return '50% Default (Custom)';
+  if (mode === 'fixed') {
+    return deductGuideBeforeStaffCommission(key)
+      ? '50% (After Guide Comm.)'
+      : '50% Default (Custom)';
+  }
   return 'Customizable (AED / %)';
 }
 
@@ -40,6 +45,7 @@ export interface CounterSummaryRow {
   cashSale: number;
   cardSale: number;
   entryFee: number;
+  dailyWages: number;
   grossTotal: number;
   guideCommission: number;
   staffCommission: number;
@@ -55,11 +61,12 @@ export function buildCounterWiseBreakdown(records: CounterSaleRecord[]): Counter
     map.set(def.key, {
       key: def.key,
       label: def.label,
-      ruleLabel: getCommissionRuleLabel(def.staffCommissionMode),
+      ruleLabel: getCommissionRuleLabel(def.staffCommissionMode, def.key),
       entries: 0,
       cashSale: 0,
       cardSale: 0,
       entryFee: 0,
+      dailyWages: 0,
       grossTotal: 0,
       guideCommission: 0,
       staffCommission: 0,
@@ -78,6 +85,7 @@ export function buildCounterWiseBreakdown(records: CounterSaleRecord[]): Counter
       row.cashSale = round2(row.cashSale + (Number(r.cashSale) || 0));
       row.cardSale = round2(row.cardSale + (Number(r.cardSale) || 0));
       row.entryFee = round2(row.entryFee + (Number(r.entryFee) || 0));
+      row.dailyWages = round2(row.dailyWages + (Number(r.dailyWages) || 0));
       row.grossTotal = round2(row.grossTotal + (Number(r.grossTotal) || 0));
       row.guideCommission = round2(row.guideCommission + (Number(r.guideCommission) || 0));
       row.staffCommission = round2(row.staffCommission + (Number(r.staffCommission) || 0));
@@ -154,14 +162,15 @@ export async function createCounterSalesExcelWorkbook(
     { width: 15 }, // G: Entry Fee (SM)
     { width: 16 }, // H: Gross Sales
     { width: 15 }, // I: Guide Comm.
-    { width: 15 }, // J: Staff Comm.
-    { width: 16 }, // K: Emergency Fund
-    { width: 17 }, // L: Petty Cash TC->SM
-    { width: 16 }, // M: Net Sales
-    { width: 17 }, // N: Cash Handover
+    { width: 15 }, // J: Daily Wages (SM)
+    { width: 15 }, // K: Staff Comm.
+    { width: 16 }, // L: Emergency Fund
+    { width: 17 }, // M: Petty Cash TC->SM
+    { width: 16 }, // N: Net Sales
+    { width: 17 }, // O: Cash Handover
   ];
 
-  wsSummary.mergeCells('A1:N1');
+  wsSummary.mergeCells('A1:O1');
   const titleCell = wsSummary.getCell('A1');
   titleCell.value = 'DESERT EXTREME ADVENTURE — COUNTER SALES & COMMISSIONS REPORT';
   titleCell.font = { name: 'Calibri', size: 15, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -169,7 +178,7 @@ export async function createCounterSalesExcelWorkbook(
   titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
   wsSummary.getRow(1).height = 30;
 
-  wsSummary.mergeCells('A2:N2');
+  wsSummary.mergeCells('A2:O2');
   const subCell = wsSummary.getCell('A2');
   subCell.value = `Filter Scope: ${filterText}   |   Records: ${sorted.length}   |   Currency: AED   |   Exported: ${exportedOn}`;
   subCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FFE2E8F0' } };
@@ -179,8 +188,8 @@ export async function createCounterSalesExcelWorkbook(
 
   wsSummary.getRow(3).height = 8;
 
-  // KPI Banner (Merged 2-column blocks across A:N -> 7 KPI cards)
-  wsSummary.mergeCells('A4:N4');
+  // KPI Banner (Merged across A:O -> 7 KPI cards)
+  wsSummary.mergeCells('A4:O4');
   const kpiBanner = wsSummary.getCell('A4');
   kpiBanner.value = 'EXECUTIVE SUMMARY (AED)';
   kpiBanner.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -192,7 +201,7 @@ export async function createCounterSalesExcelWorkbook(
     { cols: ['A', 'B'], label: 'Total Gross Sales', value: totals.grossTotal, color: 'FF0F172A' },
     { cols: ['C', 'D'], label: 'Cash Sales', value: totals.cashSale, color: 'FF047857' },
     { cols: ['E', 'F'], label: 'Card Sales', value: totals.cardSale, color: 'FF1D4ED8' },
-    { cols: ['G', 'H'], label: 'Entry Fee (Supermarket)', value: totals.entryFee, color: 'FF047857' },
+    { cols: ['G', 'H'], label: 'Entry Fee & Daily Wages (SM)', value: round2(totals.entryFee + totals.dailyWages), color: 'FF047857' },
     {
       cols: ['I', 'J'],
       label: 'Total Commissions (Guide + Staff)',
@@ -205,7 +214,7 @@ export async function createCounterSalesExcelWorkbook(
       value: round2(totals.emergencyFund + totals.pettyCashTicketToSupermarket),
       color: 'FFB45309',
     },
-    { cols: ['M', 'N'], label: 'Total Cash Handover', value: totals.cashHandoverTotal, color: 'FF0F172A' },
+    { cols: ['M', 'O'], label: 'Total Cash Handover', value: totals.cashHandoverTotal, color: 'FF0F172A' },
   ];
 
   wsSummary.getRow(5).height = 19;
@@ -232,9 +241,9 @@ export async function createCounterSalesExcelWorkbook(
   wsSummary.getRow(7).height = 10;
 
   // Counter-Wise Table Banner
-  wsSummary.mergeCells('A8:N8');
+  wsSummary.mergeCells('A8:O8');
   const secBanner = wsSummary.getCell('A8');
-  secBanner.value = 'ALL COUNTERS BREAKDOWN (8 COUNTERS — SALES, COMMISSIONS, SAVINGS & HANDOVER)';
+  secBanner.value = 'ALL COUNTERS BREAKDOWN (8 COUNTERS — SALES, COMMISSIONS, WAGES, SAVINGS & HANDOVER)';
   secBanner.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
   secBanner.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
   secBanner.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -250,6 +259,7 @@ export async function createCounterSalesExcelWorkbook(
     'Entry Fee (SM)',
     'Total Sale (AED)',
     'Guide Comm.',
+    'Daily Wages (SM)',
     'Staff Comm.',
     'Emergency Fund',
     'Petty Cash (TC→SM)',
@@ -290,6 +300,7 @@ export async function createCounterSalesExcelWorkbook(
       row.entryFee,
       row.grossTotal,
       row.guideCommission,
+      row.dailyWages,
       row.staffCommission,
       row.emergencyFund,
       row.pettyCashTicketToSupermarket,
@@ -320,8 +331,8 @@ export async function createCounterSalesExcelWorkbook(
         c.alignment = { vertical: 'middle', horizontal: 'center' };
       } else {
         c.numFmt = currencyFmt;
-        const isDeduction = col === 9 || col === 10 || col === 11;
-        const isHighlight = col === 8 || col === 13 || col === 14;
+        const isDeduction = col === 9 || col === 10 || col === 11 || col === 12;
+        const isHighlight = col === 8 || col === 14 || col === 15;
         c.font = {
           name: 'Calibri',
           size: 10,
@@ -329,7 +340,7 @@ export async function createCounterSalesExcelWorkbook(
           color: {
             argb: isDeduction
               ? 'FFB91C1C'
-              : col === 13
+              : col === 14
                 ? 'FF047857'
                 : 'FF0F172A',
           },
@@ -353,11 +364,12 @@ export async function createCounterSalesExcelWorkbook(
     { formula: `SUM(G${startRow}:G${endRow})`, result: totals.entryFee },
     { formula: `SUM(H${startRow}:H${endRow})`, result: totals.grossTotal },
     { formula: `SUM(I${startRow}:I${endRow})`, result: totals.guideCommission },
-    { formula: `SUM(J${startRow}:J${endRow})`, result: totals.staffCommission },
-    { formula: `SUM(K${startRow}:K${endRow})`, result: totals.emergencyFund },
-    { formula: `SUM(L${startRow}:L${endRow})`, result: totals.pettyCashTicketToSupermarket },
-    { formula: `SUM(M${startRow}:M${endRow})`, result: totals.netCounterSales },
-    { formula: `SUM(N${startRow}:N${endRow})`, result: totals.cashHandoverTotal },
+    { formula: `SUM(J${startRow}:J${endRow})`, result: totals.dailyWages },
+    { formula: `SUM(K${startRow}:K${endRow})`, result: totals.staffCommission },
+    { formula: `SUM(L${startRow}:L${endRow})`, result: totals.emergencyFund },
+    { formula: `SUM(M${startRow}:M${endRow})`, result: totals.pettyCashTicketToSupermarket },
+    { formula: `SUM(N${startRow}:N${endRow})`, result: totals.netCounterSales },
+    { formula: `SUM(O${startRow}:O${endRow})`, result: totals.cashHandoverTotal },
   ];
 
   totalValues.forEach((val, idx) => {
@@ -369,7 +381,7 @@ export async function createCounterSalesExcelWorkbook(
       name: 'Calibri',
       size: 10,
       bold: true,
-      color: { argb: col === 8 || col === 13 ? 'FF6EE7B7' : 'FFFFFFFF' },
+      color: { argb: col === 8 || col === 14 ? 'FF6EE7B7' : 'FFFFFFFF' },
     };
     c.border = { top: medBorder, bottom: doubleBottom, left: thinBorder, right: thinBorder };
     if (col <= 2) {
@@ -390,10 +402,10 @@ export async function createCounterSalesExcelWorkbook(
   if (smRecords.length > 0) {
     const smTitleRowNum = endRow + 3; // row 20
     wsSummary.getRow(endRow + 2).height = 10;
-    wsSummary.mergeCells(`A${smTitleRowNum}:L${smTitleRowNum}`);
+    wsSummary.mergeCells(`A${smTitleRowNum}:M${smTitleRowNum}`);
     const smBanner = wsSummary.getCell(`A${smTitleRowNum}`);
     smBanner.value =
-      'SUPERMARKET CASH FLOW & CARRY FORWARD REGISTER (Cash+Card → Cash+Petty → Less Entry Fee & Guide → Balance in Hand)';
+      'SUPERMARKET CASH FLOW & CARRY FORWARD REGISTER (Cash+Card → Cash+Petty → Less Entry Fee, Guide, Daily Wages & Fund → Balance in Hand)';
     smBanner.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
     smBanner.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF047857' } };
     smBanner.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -409,6 +421,7 @@ export async function createCounterSalesExcelWorkbook(
       'Cash + Petty Cash',
       'Less: Entry Fee',
       'Less: Guide Comm.',
+      'Less: Daily Wages',
       'Less: Emergency Fund',
       'Day Cash Balance in Hand',
       'Prev Carry Forward',
@@ -441,6 +454,7 @@ export async function createCounterSalesExcelWorkbook(
         cf?.cashPlusPettyCash ?? round2((rec.cashSale ?? 0) + rec.pettyCashTicketToSupermarket),
         round2(rec.entryFee ?? 0),
         round2(rec.guideCommission),
+        round2(rec.dailyWages ?? 0),
         round2(rec.emergencyFund),
         cf?.dayCashBalanceInHand ?? round2(rec.cashHandoverTotal),
         cf?.previousCarryForward ?? 0,
@@ -458,14 +472,14 @@ export async function createCounterSalesExcelWorkbook(
           c.alignment = { vertical: 'middle', horizontal: 'center' };
         } else {
           c.numFmt = currencyFmt;
-          const isDeduction = col >= 7 && col <= 9;
-          const isHighlight = col === 6 || col === 10 || col === 12;
+          const isDeduction = col >= 7 && col <= 10;
+          const isHighlight = col === 6 || col === 11 || col === 13;
           c.font = {
             name: 'Calibri',
             size: 10,
             bold: isHighlight,
             color: {
-              argb: isDeduction ? 'FFB91C1C' : col === 12 ? 'FF047857' : 'FF0F172A',
+              argb: isDeduction ? 'FFB91C1C' : col === 13 ? 'FF047857' : 'FF0F172A',
             },
           };
           c.alignment = { vertical: 'middle', horizontal: 'right' };
@@ -500,6 +514,7 @@ export async function createCounterSalesExcelWorkbook(
     { width: 13 }, // Sand Art
     { width: 16 }, // Total Gross
     { width: 14 }, // Guide Comm
+    { width: 14 }, // Daily Wages (SM)
     { width: 14 }, // Staff Comm
     { width: 15 }, // Emergency Fund
     { width: 16 }, // Petty Cash TC->SM
@@ -507,7 +522,7 @@ export async function createCounterSalesExcelWorkbook(
     { width: 16 }, // Cash Handover
   ];
 
-  wsMatrix.mergeCells('A1:P1');
+  wsMatrix.mergeCells('A1:Q1');
   const mTitle = wsMatrix.getCell('A1');
   mTitle.value = 'DATE-WISE ALL COUNTERS COMPARISON MATRIX (AED)';
   mTitle.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -515,7 +530,7 @@ export async function createCounterSalesExcelWorkbook(
   mTitle.alignment = { vertical: 'middle', horizontal: 'center' };
   wsMatrix.getRow(1).height = 28;
 
-  wsMatrix.mergeCells('A2:P2');
+  wsMatrix.mergeCells('A2:Q2');
   const mSub = wsMatrix.getCell('A2');
   mSub.value = `Side-by-Side Daily Counter Revenue & Handover   |   Scope: ${filterText}`;
   mSub.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FFE2E8F0' } };
@@ -530,6 +545,7 @@ export async function createCounterSalesExcelWorkbook(
     ...COUNTER_DEFINITIONS.map((c) => c.label),
     'Gross Sales',
     'Guide Comm.',
+    'Daily Wages (SM)',
     'Staff Comm.',
     'Emergency Fund',
     'Petty Cash (TC→SM)',
@@ -563,6 +579,7 @@ export async function createCounterSalesExcelWorkbook(
       sandArt: number;
       grossTotal: number;
       guideCommission: number;
+      dailyWages: number;
       staffCommission: number;
       emergencyFund: number;
       pettyCashTicketToSupermarket: number;
@@ -583,6 +600,7 @@ export async function createCounterSalesExcelWorkbook(
       sandArt: 0,
       grossTotal: 0,
       guideCommission: 0,
+      dailyWages: 0,
       staffCommission: 0,
       emergencyFund: 0,
       pettyCashTicketToSupermarket: 0,
@@ -599,6 +617,7 @@ export async function createCounterSalesExcelWorkbook(
     prev.sandArt = round2(prev.sandArt + (Number(r.sandArt) || 0));
     prev.grossTotal = round2(prev.grossTotal + (Number(r.grossTotal) || 0));
     prev.guideCommission = round2(prev.guideCommission + (Number(r.guideCommission) || 0));
+    prev.dailyWages = round2(prev.dailyWages + (Number(r.dailyWages) || 0));
     prev.staffCommission = round2(prev.staffCommission + (Number(r.staffCommission) || 0));
     prev.emergencyFund = round2(prev.emergencyFund + (Number(r.emergencyFund) || 0));
     prev.pettyCashTicketToSupermarket = round2(
@@ -627,6 +646,7 @@ export async function createCounterSalesExcelWorkbook(
       vals.sandArt,
       vals.grossTotal,
       vals.guideCommission,
+      vals.dailyWages,
       vals.staffCommission,
       vals.emergencyFund,
       vals.pettyCashTicketToSupermarket,
@@ -646,7 +666,7 @@ export async function createCounterSalesExcelWorkbook(
       } else {
         cell.numFmt = currencyFmt;
         const isZero = typeof v === 'number' && v === 0;
-        const isBold = col === 10 || col === 15 || col === 16;
+        const isBold = col === 10 || col === 16 || col === 17;
         cell.font = {
           name: 'Calibri',
           size: 10,
@@ -654,9 +674,9 @@ export async function createCounterSalesExcelWorkbook(
           color: {
             argb: isZero
               ? 'FF94A3B8'
-              : col === 11 || col === 12
+              : col === 11 || col === 12 || col === 13
                 ? 'FFB91C1C'
-                : col === 15
+                : col === 16
                   ? 'FF047857'
                   : 'FF0F172A',
           },
@@ -670,7 +690,7 @@ export async function createCounterSalesExcelWorkbook(
     const mEndRow = mStartRow + datesSorted.length - 1;
     const mTotRow = wsMatrix.getRow(mEndRow + 1);
     mTotRow.height = 24;
-    const cols = ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'];
+    const cols = ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q'];
     const totResults = [
       totals.supermarket,
       totals.photo,
@@ -682,6 +702,7 @@ export async function createCounterSalesExcelWorkbook(
       totals.sandArt,
       totals.grossTotal,
       totals.guideCommission,
+      totals.dailyWages,
       totals.staffCommission,
       totals.emergencyFund,
       totals.pettyCashTicketToSupermarket,
@@ -706,7 +727,7 @@ export async function createCounterSalesExcelWorkbook(
         name: 'Calibri',
         size: 10,
         bold: true,
-        color: { argb: col === 10 || col === 15 ? 'FF6EE7B7' : 'FFFFFFFF' },
+        color: { argb: col === 10 || col === 16 ? 'FF6EE7B7' : 'FFFFFFFF' },
       };
       cell.alignment = { vertical: 'middle', horizontal: 'right' };
       cell.border = { top: medBorder, bottom: doubleBottom, left: thinBorder, right: thinBorder };
@@ -736,17 +757,18 @@ export async function createCounterSalesExcelWorkbook(
     { width: 14 }, // F: Entry Fee (SM)
     { width: 15 }, // G: Total Sale (Cash+Card)
     { width: 14 }, // H: Guide Comm
-    { width: 14 }, // I: Staff Comm
-    { width: 14 }, // J: Emergency Fund
-    { width: 15 }, // K: Petty Cash
-    { width: 16 }, // L: Cash + Petty (SM)
-    { width: 15 }, // M: Net Sales
-    { width: 16 }, // N: Cash in Hand / Handover
-    { width: 17 }, // O: Carry Forward (SM)
-    { width: 26 }, // P: Notes
+    { width: 15 }, // I: Daily Wages (SM)
+    { width: 14 }, // J: Staff Comm
+    { width: 14 }, // K: Emergency Fund
+    { width: 15 }, // L: Petty Cash
+    { width: 16 }, // M: Cash + Petty (SM)
+    { width: 15 }, // N: Net Sales
+    { width: 16 }, // O: Cash in Hand / Handover
+    { width: 17 }, // P: Carry Forward (SM)
+    { width: 26 }, // Q: Notes
   ];
 
-  wsLog.mergeCells('A1:P1');
+  wsLog.mergeCells('A1:Q1');
   const lTitle = wsLog.getCell('A1');
   lTitle.value = 'COUNTER SALES — DETAILED ENTRY LOG (AED)';
   lTitle.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -754,7 +776,7 @@ export async function createCounterSalesExcelWorkbook(
   lTitle.alignment = { vertical: 'middle', horizontal: 'center' };
   wsLog.getRow(1).height = 28;
 
-  wsLog.mergeCells('A2:P2');
+  wsLog.mergeCells('A2:Q2');
   const lSub = wsLog.getCell('A2');
   lSub.value = `All Filtered Counter Transactions   |   Records: ${sorted.length}   |   Scope: ${filterText}`;
   lSub.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FFE2E8F0' } };
@@ -773,6 +795,7 @@ export async function createCounterSalesExcelWorkbook(
     'Entry Fee (SM)',
     'Total Sale (Cash+Card)',
     'Less: Guide Comm.',
+    'Less: Daily Wages (SM)',
     'Less: Staff Comm.',
     'Less: Emergency Fund',
     'Petty Cash (TC→SM)',
@@ -793,7 +816,7 @@ export async function createCounterSalesExcelWorkbook(
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: col === 1 || col === 3 ? 'center' : col === 2 || col === 16 ? 'left' : 'right',
+      horizontal: col === 1 || col === 3 ? 'center' : col === 2 || col === 17 ? 'left' : 'right',
       wrapText: true,
     };
     cell.border = { top: thinBorder, bottom: medBorder, left: thinBorder, right: thinBorder };
@@ -801,7 +824,7 @@ export async function createCounterSalesExcelWorkbook(
 
   wsLog.autoFilter = {
     from: { row: 4, column: 1 },
-    to: { row: Math.max(4, 4 + sorted.length), column: 16 },
+    to: { row: Math.max(4, 4 + sorted.length), column: 17 },
   };
 
   const lStart = 5;
@@ -826,6 +849,7 @@ export async function createCounterSalesExcelWorkbook(
       isSm ? round2(rec.entryFee ?? 0) : 0,
       round2(rec.grossTotal),
       round2(rec.guideCommission),
+      isSm ? round2(rec.dailyWages ?? 0) : 0,
       round2(rec.staffCommission),
       round2(rec.emergencyFund),
       round2(rec.pettyCashTicketToSupermarket),
@@ -848,7 +872,7 @@ export async function createCounterSalesExcelWorkbook(
       } else if (col === 2) {
         cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
-      } else if (col === 16) {
+      } else if (col === 17) {
         cell.font = { name: 'Calibri', size: 9, color: { argb: 'FF475569' } };
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
       } else {
@@ -856,12 +880,12 @@ export async function createCounterSalesExcelWorkbook(
         cell.font = {
           name: 'Calibri',
           size: 10,
-          bold: col === 7 || col === 13 || col === 14 || col === 15,
+          bold: col === 7 || col === 14 || col === 15 || col === 16,
           color: {
             argb:
-              col === 8 || col === 9
+              col === 8 || col === 9 || col === 10
                 ? 'FFB91C1C'
-                : col === 13 || col === 15
+                : col === 14 || col === 16
                   ? 'FF047857'
                   : 'FF0F172A',
           },
@@ -875,7 +899,7 @@ export async function createCounterSalesExcelWorkbook(
     const lEnd = lStart + sorted.length - 1;
     const lTot = wsLog.getRow(lEnd + 1);
     lTot.height = 24;
-    const logCols = ['D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
+    const logCols = ['D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O'];
     const totalCashPlusPettySm = smRecords.reduce(
       (sum, r) => sum + (smCarryMap.get(r.id)?.cashPlusPettyCash ?? 0),
       0
@@ -890,6 +914,7 @@ export async function createCounterSalesExcelWorkbook(
       totals.entryFee,
       totals.grossTotal,
       totals.guideCommission,
+      totals.dailyWages,
       totals.staffCommission,
       totals.emergencyFund,
       totals.pettyCashTicketToSupermarket,
@@ -898,14 +923,14 @@ export async function createCounterSalesExcelWorkbook(
       totals.cashHandoverTotal,
     ];
 
-    for (let col = 1; col <= 16; col++) {
+    for (let col = 1; col <= 17; col++) {
       const cell = lTot.getCell(col);
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
       cell.font = {
         name: 'Calibri',
         size: 10,
         bold: true,
-        color: { argb: col === 7 || col === 13 || col === 15 ? 'FF6EE7B7' : 'FFFFFFFF' },
+        color: { argb: col === 7 || col === 14 || col === 16 ? 'FF6EE7B7' : 'FFFFFFFF' },
       };
       cell.border = { top: medBorder, bottom: doubleBottom, left: thinBorder, right: thinBorder };
 
@@ -915,9 +940,9 @@ export async function createCounterSalesExcelWorkbook(
       } else if (col === 2) {
         cell.value = `${sorted.length} record(s)`;
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
-      } else if (col === 3 || col === 16) {
+      } else if (col === 3 || col === 17) {
         cell.value = '';
-      } else if (col === 15) {
+      } else if (col === 16) {
         cell.value = finalCarryForward;
         cell.numFmt = currencyFmt;
         cell.alignment = { vertical: 'middle', horizontal: 'right' };

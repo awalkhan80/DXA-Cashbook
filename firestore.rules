@@ -303,6 +303,7 @@ service cloud.firestore {
           'cashSale',
           'cardSale',
           'entryFee',
+          'dailyWages',
           'supermarket',
           'photo',
           'cafe',
@@ -334,6 +335,7 @@ service cloud.firestore {
         && (!('cashSale' in data) || (data.cashSale is number && data.cashSale >= 0 && data.cashSale <= 10000000))
         && (!('cardSale' in data) || (data.cardSale is number && data.cardSale >= 0 && data.cardSale <= 10000000))
         && (!('entryFee' in data) || (data.entryFee is number && data.entryFee >= 0 && data.entryFee <= 10000000))
+        && (!('dailyWages' in data) || (data.dailyWages is number && data.dailyWages >= 0 && data.dailyWages <= 10000000))
         && (!('necklace' in data) || (data.necklace is number && data.necklace >= 0 && data.necklace <= 10000000))
         && (!('sandArt' in data) || (data.sandArt is number && data.sandArt >= 0 && data.sandArt <= 10000000))
         && data.supermarket is number && data.supermarket >= 0 && data.supermarket <= 10000000
@@ -606,6 +608,7 @@ service cloud.firestore {
             'cashSale',
             'cardSale',
             'entryFee',
+            'dailyWages',
             'supermarket',
             'photo',
             'cafe',

@@ -671,6 +671,49 @@ test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry 
   assert.equal(cafeDefault.staffCommissionRate, 0);
   assert.equal(cafeDefault.staffCommission, 0);
 
+  const smWithWages = computeSingleCounterEntry({
+    counter: 'supermarket',
+    cashSale: 1000,
+    cardSale: 500,
+    entryFee: 300,
+    dailyWages: 120,
+    guideCommission: 100,
+    emergencyFund: 50,
+    pettyCashTicketToSupermarket: 200,
+  });
+  assert.equal(smWithWages.dailyWages, 120);
+  // (1000 + 200) - 300 - 100 - 120 - 50 = 630
+  assert.equal(smWithWages.cashHandoverTotal, 630);
+  // 1500 - 300 - 100 - 120 - 50 = 930
+  assert.equal(smWithWages.netCounterSales, 930);
+
+  // Daily Wages & Entry Fee are ignored on non-Supermarket counters
+  const cafeWithWages = computeSingleCounterEntry({
+    counter: 'cafe',
+    cashSale: 500,
+    cardSale: 200,
+    entryFee: 100,
+    dailyWages: 80,
+    guideCommission: 0,
+    emergencyFund: 0,
+  });
+  assert.equal(cafeWithWages.entryFee, 0);
+  assert.equal(cafeWithWages.dailyWages, 0);
+  assert.equal(cafeWithWages.cashHandoverTotal, 500);
+
+  // Zero sale counter entry is preserved accurately
+  const zeroJuice = computeSingleCounterEntry({
+    counter: 'juice',
+    cashSale: 0,
+    cardSale: 0,
+    guideCommission: 0,
+    emergencyFund: 0,
+  });
+  assert.equal(zeroJuice.counter, 'juice');
+  assert.equal(zeroJuice.grossTotal, 0);
+  assert.equal(zeroJuice.staffCommission, 0);
+  assert.equal(zeroJuice.cashHandoverTotal, 0);
+
   // 5 counters default to 50% when rate is omitted, and also allow custom overrides
   for (const fixedKey of ['juice', 'popCorn', 'necklace', 'sandArt', 'iceCream'] as const) {
     const defaultEntry = computeSingleCounterEntry({
@@ -683,15 +726,44 @@ test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry 
     assert.equal(defaultEntry.staffCommissionRate, 50, `${fixedKey} should default to 50%`);
     assert.equal(defaultEntry.staffCommission, 200);
     assert.equal(defaultEntry.entryFee, 0);
+    assert.equal(defaultEntry.dailyWages, 0);
+  }
+
+  // Sand Art, Necklace & Juice minus Guide Commission from sale before 50% Staff Commission
+  for (const afterGuideKey of ['sandArt', 'necklace', 'juice'] as const) {
+    const entryWithGuide = computeSingleCounterEntry({
+      counter: afterGuideKey,
+      cashSale: 300,
+      cardSale: 100,
+      guideCommission: 100,
+      emergencyFund: 0,
+    });
+    // Base = (300 + 100) - 100 = 300 -> 50% = 150
+    assert.equal(entryWithGuide.staffCommission, 150, `${afterGuideKey} staff comm should be 50% of (400 - 100)`);
+    assert.equal(entryWithGuide.netCounterSales, 150); // 400 - 100 - 150
+    assert.equal(entryWithGuide.cashHandoverTotal, 50); // 300 - 100 - 150
+  }
+
+  // Pop Corn & Ice Cream continue calculating Staff Commission on grossTotal
+  for (const grossKey of ['popCorn', 'iceCream'] as const) {
+    const entryWithGuide = computeSingleCounterEntry({
+      counter: grossKey,
+      cashSale: 300,
+      cardSale: 100,
+      guideCommission: 100,
+      emergencyFund: 0,
+    });
+    assert.equal(entryWithGuide.staffCommission, 200, `${grossKey} staff comm should remain 50% of 400`);
   }
 });
 
-test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters breakdown & SM Carry Forward', async () => {
+test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters breakdown, Daily Wages & SM Carry Forward', async () => {
   const sm = computeSingleCounterEntry({
     counter: 'supermarket',
     cashSale: 1000,
     cardSale: 500,
     entryFee: 300,
+    dailyWages: 50,
     guideCommission: 100,
     emergencyFund: 50,
     pettyCashTicketToSupermarket: 200,
@@ -712,19 +784,30 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
     guideCommission: 0,
     emergencyFund: 0,
   });
+  const zeroCafe = computeSingleCounterEntry({
+    counter: 'cafe',
+    cashSale: 0,
+    cardSale: 0,
+    guideCommission: 0,
+    emergencyFund: 0,
+  });
 
   const recs = [
     { id: 'cs_sm_1', date: '2026-12-15', ...sm, notes: 'Morning shift' },
     { id: 'cs_ph_1', date: '2026-12-15', ...photo, notes: 'Fixed AED staff comm' },
     { id: 'cs_sa_1', date: '2026-12-15', ...sandArt, notes: 'Evening shift' },
+    { id: 'cs_cf_0', date: '2026-12-15', ...zeroCafe, notes: 'Zero sale' },
   ];
 
   const breakdown = buildCounterWiseBreakdown(recs);
   assert.equal(breakdown.length, 8);
   assert.equal(breakdown.find((b) => b.key === 'supermarket')?.grossTotal, 1500);
+  assert.equal(breakdown.find((b) => b.key === 'supermarket')?.dailyWages, 50);
   assert.equal(breakdown.find((b) => b.key === 'supermarket')?.staffCommission, 0);
   assert.equal(breakdown.find((b) => b.key === 'photo')?.staffCommission, 140);
   assert.equal(breakdown.find((b) => b.key === 'sandArt')?.staffCommission, 200);
+  assert.equal(breakdown.find((b) => b.key === 'cafe')?.entries, 1);
+  assert.equal(breakdown.find((b) => b.key === 'cafe')?.grossTotal, 0);
 
   const wb = await createCounterSalesExcelWorkbook(recs, { filterSummary: 'Dec 2026' });
   assert.deepEqual(
@@ -738,16 +821,58 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
   assert.equal(summarySheet.getCell('A18').value, 'GRAND TOTAL');
   assert.ok(String(summarySheet.getCell('A20').value).includes('CARRY FORWARD'));
   assert.equal(summarySheet.getCell('F22').value, 1200); // Cash + Petty Cash
-  assert.equal(summarySheet.getCell('J22').value, 750); // Day Cash Balance in Hand
-  assert.equal(summarySheet.getCell('L22').value, 750); // Carry Forward Balance
+  assert.equal(summarySheet.getCell('I22').value, 50); // Less: Daily Wages
+  assert.equal(summarySheet.getCell('K22').value, 700); // Day Cash Balance in Hand (1200 - 300 - 100 - 50 - 50)
+  assert.equal(summarySheet.getCell('M22').value, 700); // Carry Forward Balance
 
   const logSheet = wb.getWorksheet('Detailed Entry Log')!;
-  // Photo is cs_ph_1 (row 5), Supermarket cs_sm_1 (row 7), or sorted by id
-  const logCommBadges = [5, 6, 7].map((r) => logSheet.getCell(`C${r}`).value);
+  const logCommBadges = [5, 6, 7, 8].map((r) => logSheet.getCell(`C${r}`).value);
   assert.ok(logCommBadges.includes('Fixed AED'));
 
   const buf = await wb.xlsx.writeBuffer();
   assert.ok(buf.byteLength > 4000);
+});
+
+test('findDuplicateCounterSaleRecord blocks same-date double entry per counter while allowing other counters and editing self', async () => {
+  const { findDuplicateCounterSaleRecord } = await import('../src/utils/counterSales');
+  const recs = [
+    {
+      id: 'cs_sm_1',
+      date: '2026-12-17',
+      ...computeSingleCounterEntry({
+        counter: 'supermarket',
+        cashSale: 100,
+        cardSale: 50,
+        guideCommission: 0,
+        emergencyFund: 0,
+      }),
+      notes: '',
+    },
+    {
+      id: 'cs_ju_0',
+      date: '2026-12-17',
+      ...computeSingleCounterEntry({
+        counter: 'juice',
+        cashSale: 0,
+        cardSale: 0,
+        guideCommission: 0,
+        emergencyFund: 0,
+      }),
+      notes: 'Zero sale',
+    },
+  ];
+
+  // Blocks creating a second entry for Supermarket or zero-sale Juice on the same date
+  assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-17', 'supermarket')?.id, 'cs_sm_1');
+  assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-17', 'juice')?.id, 'cs_ju_0');
+
+  // Allows other counters on the same date, or same counter on a different date
+  assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-17', 'photo'), undefined);
+  assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-18', 'supermarket'), undefined);
+
+  // Allows editing the existing record itself, but blocks switching it onto another existing counter on same date
+  assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-17', 'supermarket', 'cs_sm_1'), undefined);
+  assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-17', 'juice', 'cs_sm_1')?.id, 'cs_ju_0');
 });
 
 

@@ -19,6 +19,11 @@ import { MasterExcelSheetView, MasterSheetChangesPayload } from './components/Ma
 import { PayrollView } from './components/PayrollView';
 import { ChartOfAccountsView } from './components/ChartOfAccountsView';
 import { CounterSalesView } from './components/CounterSalesView';
+import {
+  findDuplicateCounterSaleRecord,
+  getCounterLabel,
+  getRecordCounterKey,
+} from './utils/counterSales';
 import { ExcelImportExportModal } from './components/ExcelImportExportModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { DeviceAuthScreen } from './components/DeviceAuthScreen';
@@ -343,6 +348,21 @@ export default function App() {
 
   const handleSaveCounterSale = useCallback(
     async (record: CounterSaleRecord) => {
+      const targetCounter = getRecordCounterKey(record);
+      if (targetCounter) {
+        const duplicate = findDuplicateCounterSaleRecord(
+          counterSales,
+          record.date,
+          targetCounter,
+          record.id
+        );
+        if (duplicate) {
+          throw new Error(
+            `${getCounterLabel(targetCounter)} already has an entry for ${record.date}. Edit the existing entry instead of creating a duplicate.`
+          );
+        }
+      }
+
       setCounterSales((prev) => {
         const next = prev.filter((r) => r.id !== record.id);
         return [record, ...next].sort((a, b) => b.date.localeCompare(a.date));
@@ -356,7 +376,7 @@ export default function App() {
         }
       }
     },
-    [uid]
+    [uid, counterSales]
   );
 
   const handleDeleteCounterSale = useCallback(

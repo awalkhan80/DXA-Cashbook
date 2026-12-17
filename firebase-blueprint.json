@@ -369,6 +369,7 @@
         "cashSale": { "type": "number", "description": "Cash sale amount in AED." },
         "cardSale": { "type": "number", "description": "Card sale amount in AED." },
         "entryFee": { "type": "number", "description": "Entry fee amount in AED (Supermarket counter only)." },
+        "dailyWages": { "type": "number", "description": "Daily wages paid in AED from Supermarket cash (Supermarket counter only)." },
         "supermarket": { "type": "number", "description": "Supermarket counter sales in AED." },
         "photo": { "type": "number", "description": "Photo counter sales in AED." },
         "cafe": { "type": "number", "description": "Cafe counter sales in AED." },

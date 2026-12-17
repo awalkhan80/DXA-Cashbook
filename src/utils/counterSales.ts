@@ -49,6 +49,10 @@ export function isFixedStaffCommission(key?: CounterKey): boolean {
   return getCounterDefinition(key).staffCommissionMode === 'fixed';
 }
 
+export function deductGuideBeforeStaffCommission(key?: CounterKey): boolean {
+  return key === 'sandArt' || key === 'necklace' || key === 'juice';
+}
+
 export function getEffectiveStaffCommissionRate(
   counter: CounterKey,
   requestedRate?: number
@@ -85,6 +89,7 @@ export function computeSingleCounterEntry(input: {
   cashSale: number;
   cardSale: number;
   entryFee?: number;
+  dailyWages?: number;
   guideCommission: number;
   staffCommissionMode?: StaffCommissionInputMode;
   staffCommissionRate?: number;
@@ -96,6 +101,7 @@ export function computeSingleCounterEntry(input: {
   cashSale: number;
   cardSale: number;
   entryFee: number;
+  dailyWages: number;
   supermarket: number;
   photo: number;
   cafe: number;
@@ -118,6 +124,7 @@ export function computeSingleCounterEntry(input: {
   const cashSale = Math.max(0, round2(input.cashSale));
   const cardSale = Math.max(0, round2(input.cardSale));
   const entryFee = allowEntryFee ? Math.max(0, round2(input.entryFee || 0)) : 0;
+  const dailyWages = allowEntryFee ? Math.max(0, round2(input.dailyWages || 0)) : 0;
   const guideCommission = Math.max(0, round2(input.guideCommission));
   const emergencyFund = Math.max(0, round2(input.emergencyFund));
   const pettyCashTicketToSupermarket = allowEntryFee
@@ -152,17 +159,27 @@ export function computeSingleCounterEntry(input: {
       staffCommission = reqAmount;
     } else if (resolvedMode === 'percent') {
       staffCommissionRate = effectiveRate;
-      staffCommission = round2((grossTotal * staffCommissionRate) / 100);
+      const commissionBase = deductGuideBeforeStaffCommission(counter)
+        ? Math.max(0, round2(grossTotal - guideCommission))
+        : grossTotal;
+      staffCommission = round2((commissionBase * staffCommissionRate) / 100);
     }
   }
 
-  // Supermarket Cash Balance in Hand = (Cash Sale + Petty Cash) - Entry Fee - Guide Commission - Emergency Fund
+  // Supermarket Cash Balance in Hand = (Cash Sale + Petty Cash) - Entry Fee - Guide Commission - Daily Wages - Emergency Fund
   // Other counters: Cash Sale - Guide Commission - Staff Commission - Emergency Fund
   const cashHandoverTotal = allowEntryFee
-    ? round2(cashSale + pettyCashTicketToSupermarket - entryFee - guideCommission - emergencyFund)
+    ? round2(
+        cashSale +
+          pettyCashTicketToSupermarket -
+          entryFee -
+          guideCommission -
+          dailyWages -
+          emergencyFund
+      )
     : round2(cashSale - guideCommission - staffCommission - emergencyFund);
   const netCounterSales = allowEntryFee
-    ? round2(grossTotal - entryFee - guideCommission - emergencyFund)
+    ? round2(grossTotal - entryFee - guideCommission - dailyWages - emergencyFund)
     : round2(grossTotal - guideCommission - staffCommission - emergencyFund);
 
   return {
@@ -170,6 +187,7 @@ export function computeSingleCounterEntry(input: {
     cashSale,
     cardSale,
     entryFee,
+    dailyWages,
     supermarket: counter === 'supermarket' ? grossTotal : 0,
     photo: counter === 'photo' ? grossTotal : 0,
     cafe: counter === 'cafe' ? grossTotal : 0,
@@ -215,7 +233,10 @@ export function computeSupermarketCarryForwardMap(
       (Number(r.cashSale) || 0) + (Number(r.pettyCashTicketToSupermarket) || 0)
     );
     const totalDeductions = round2(
-      (Number(r.entryFee) || 0) + (Number(r.guideCommission) || 0) + (Number(r.emergencyFund) || 0)
+      (Number(r.entryFee) || 0) +
+        (Number(r.guideCommission) || 0) +
+        (Number(r.dailyWages) || 0) +
+        (Number(r.emergencyFund) || 0)
     );
     const dayCashBalanceInHand = round2(cashPlusPettyCash - totalDeductions);
     const hasManualOpening =
@@ -323,6 +344,23 @@ export function getRecordCounterKey(rec: CounterSaleRecord): CounterKey | undefi
   return undefined;
 }
 
+export function findDuplicateCounterSaleRecord(
+  records: CounterSaleRecord[],
+  date: string,
+  counter: CounterKey,
+  excludeId?: string | null
+): CounterSaleRecord | undefined {
+  const normDate = String(date || '').trim();
+  if (!normDate) return undefined;
+  return records.find((rec) => {
+    if (excludeId && rec.id === excludeId) return false;
+    if (String(rec.date || '').trim() !== normDate) return false;
+    const recCounter = getRecordCounterKey(rec);
+    if (recCounter) return recCounter === counter;
+    return (Number(rec[counter]) || 0) > 0;
+  });
+}
+
 export type CounterSaleFilterMode =
   | 'all'
   | 'with_commission'
@@ -393,6 +431,7 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
     cashSale: 0,
     cardSale: 0,
     entryFee: 0,
+    dailyWages: 0,
     supermarket: 0,
     photo: 0,
     cafe: 0,
@@ -415,6 +454,7 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
     totals.cashSale += Number(r.cashSale) || 0;
     totals.cardSale += Number(r.cardSale) || 0;
     totals.entryFee += Number(r.entryFee) || 0;
+    totals.dailyWages += Number(r.dailyWages) || 0;
     totals.supermarket += Number(r.supermarket) || 0;
     totals.photo += Number(r.photo) || 0;
     totals.cafe += Number(r.cafe) || 0;
@@ -436,6 +476,7 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
     cashSale: round2(totals.cashSale),
     cardSale: round2(totals.cardSale),
     entryFee: round2(totals.entryFee),
+    dailyWages: round2(totals.dailyWages),
     supermarket: round2(totals.supermarket),
     photo: round2(totals.photo),
     cafe: round2(totals.cafe),
@@ -464,6 +505,7 @@ export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
     'Entry Fee (Supermarket Only)',
     'Total Sale',
     'Less: Commission To Guide',
+    'Less: Daily Wages (SM)',
     'Staff Comm %',
     'Less: Staff Sales Commission',
     'Less: Emergency Funds Saving',
@@ -489,6 +531,7 @@ export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
     round2(r.entryFee ?? 0).toFixed(2),
     round2(r.grossTotal).toFixed(2),
     round2(r.guideCommission).toFixed(2),
+    round2(r.dailyWages ?? 0).toFixed(2),
     `${round2(r.staffCommissionRate)}%`,
     round2(r.staffCommission).toFixed(2),
     round2(r.emergencyFund).toFixed(2),
@@ -507,6 +550,7 @@ export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
     summary.entryFee.toFixed(2),
     summary.grossTotal.toFixed(2),
     summary.guideCommission.toFixed(2),
+    summary.dailyWages.toFixed(2),
     '',
     summary.staffCommission.toFixed(2),
     summary.emergencyFund.toFixed(2),
