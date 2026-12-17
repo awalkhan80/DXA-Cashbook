@@ -25,6 +25,10 @@ import {
   filterCounterSales,
   summarizeCounterSales,
 } from '../src/utils/counterSales';
+import {
+  buildCounterWiseBreakdown,
+  createCounterSalesExcelWorkbook,
+} from '../src/utils/counterSalesExcelExport';
 import { calculateBalances, filterAndSummarizeCashFlow } from '../src/utils/accountingEngine';
 import {
   buildMasterSheetCreatePayload,
@@ -602,6 +606,50 @@ test('Per-counter Entry Fee and Petty Cash apply ONLY to Supermarket, Cafe has 0
     assert.equal(entry.entryFee, 0);
   }
 });
+
+test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters breakdown', async () => {
+  const sm = computeSingleCounterEntry({
+    counter: 'supermarket',
+    cashSale: 1000,
+    cardSale: 500,
+    entryFee: 300,
+    guideCommission: 100,
+    emergencyFund: 50,
+    pettyCashTicketToSupermarket: 200,
+  });
+  const sandArt = computeSingleCounterEntry({
+    counter: 'sandArt',
+    cashSale: 300,
+    cardSale: 100,
+    guideCommission: 0,
+    emergencyFund: 0,
+  });
+
+  const recs = [
+    { id: 'cs_sm_1', date: '2026-12-15', ...sm, notes: 'Morning shift' },
+    { id: 'cs_sa_1', date: '2026-12-15', ...sandArt, notes: 'Evening shift' },
+  ];
+
+  const breakdown = buildCounterWiseBreakdown(recs);
+  assert.equal(breakdown.length, 8);
+  assert.equal(breakdown.find((b) => b.key === 'supermarket')?.grossTotal, 1800);
+  assert.equal(breakdown.find((b) => b.key === 'sandArt')?.staffCommission, 200);
+
+  const wb = await createCounterSalesExcelWorkbook(recs, { filterSummary: 'Dec 2026' });
+  assert.deepEqual(
+    wb.worksheets.map((ws) => ws.name),
+    ['Executive Summary', 'Date-Wise Counter Matrix', 'Detailed Entry Log']
+  );
+
+  const summarySheet = wb.getWorksheet('Executive Summary')!;
+  assert.equal(summarySheet.getCell('A10').value, 'Supermarket');
+  assert.equal(summarySheet.getCell('A17').value, 'Sand Art');
+  assert.equal(summarySheet.getCell('A18').value, 'GRAND TOTAL');
+
+  const buf = await wb.xlsx.writeBuffer();
+  assert.ok(buf.byteLength > 4000);
+});
+
 
 
 

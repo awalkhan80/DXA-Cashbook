@@ -15,6 +15,10 @@ import {
   isSupermarketCounter,
   summarizeCounterSales,
 } from '../utils/counterSales';
+import {
+  buildCounterWiseBreakdown,
+  exportCounterSalesToExcel,
+} from '../utils/counterSalesExcelExport';
 import { createClientRequestId } from '../services/firestoreLedger';
 import { getTodayIsoDate } from '../utils/multiEntryParser';
 import {
@@ -25,6 +29,7 @@ import {
   CheckCircle2,
   Download,
   Edit3,
+  FileSpreadsheet,
   Filter,
   Loader2,
   RotateCcw,
@@ -78,6 +83,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   const [postPettyCashToCashbook, setPostPettyCashToCashbook] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -139,6 +145,10 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   );
 
   const summary = useMemo(() => summarizeCounterSales(filteredRecords), [filteredRecords]);
+  const counterBreakdown = useMemo(
+    () => buildCounterWiseBreakdown(filteredRecords),
+    [filteredRecords]
+  );
 
   const handleCounterChange = (next: CounterKey) => {
     const def = getCounterDefinition(next);
@@ -289,6 +299,25 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportExcel = async () => {
+    if (filteredRecords.length === 0 || isExportingExcel) return;
+    setIsExportingExcel(true);
+    try {
+      const parts: string[] = [];
+      if (filterMonth) parts.push(`Month: ${filterMonth}`);
+      if (dateFrom || dateTo) parts.push(`Dates: ${dateFrom || '...'} to ${dateTo || '...'}`);
+      if (selectedCounter !== 'all') parts.push(`Counter: ${getCounterLabel(selectedCounter)}`);
+      if (filterMode !== 'all') parts.push(`Filter: ${filterMode.replace(/_/g, ' ')}`);
+      if (search.trim()) parts.push(`Search: "${search.trim()}"`);
+
+      await exportCounterSalesToExcel(filteredRecords, {
+        filterSummary: parts.length > 0 ? parts.join(' | ') : 'All Recorded Counter Sales',
+      });
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
   const resetFilters = () => {
     setFilterMonth('');
     setDateFrom('');
@@ -320,15 +349,31 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportCsv}
-          disabled={filteredRecords.length === 0}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition whitespace-nowrap shrink-0 disabled:opacity-50"
-        >
-          <Download className="w-4 h-4 text-emerald-400" />
-          Export Report (CSV)
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleExportExcel()}
+            disabled={filteredRecords.length === 0 || isExportingExcel}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition whitespace-nowrap disabled:opacity-50"
+          >
+            {isExportingExcel ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="w-4 h-4" />
+            )}
+            {isExportingExcel ? 'Generating Excel...' : 'Export Excel Report (.XLSX)'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredRecords.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition whitespace-nowrap disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-400" />
+            CSV
+          </button>
+        </div>
       </div>
 
       {/* Per-Counter Entry Form */}
@@ -777,38 +822,102 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
         </div>
       </div>
 
-      {/* Per-Counter Totals Breakdown */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-        <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
-          Counter-Wise Totals (Click to Filter)
+      {/* Per-Counter Totals & Easy Breakdown Table */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              All Counters Summary (Click Any Counter to Filter)
+            </div>
+            <span className="text-[11px] text-slate-400">
+              Includes 3 formatted tabs in Excel: Executive Summary, Date-Wise Matrix &amp; Detailed Log
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {COUNTER_DEFINITIONS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => setSelectedCounter((prev) => (prev === c.key ? 'all' : c.key))}
+                className={`text-left p-3 rounded-xl border transition ${
+                  selectedCounter === c.key
+                    ? 'bg-emerald-50 border-emerald-400'
+                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-600">
+                  <span>{c.label}</span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {c.staffCommissionMode === 'none'
+                      ? '0%'
+                      : c.staffCommissionMode === 'fixed'
+                        ? '50%'
+                        : '5%'}
+                  </span>
+                </div>
+                <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
+                  AED {fmt(summary[c.key])}
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          {COUNTER_DEFINITIONS.map((c) => (
-            <button
-              key={c.key}
-              type="button"
-              onClick={() => setSelectedCounter((prev) => (prev === c.key ? 'all' : c.key))}
-              className={`text-left p-3 rounded-xl border transition ${
-                selectedCounter === c.key
-                  ? 'bg-emerald-50 border-emerald-400'
-                  : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-600">
-                <span>{c.label}</span>
-                <span className="text-[10px] font-mono text-slate-400">
-                  {c.staffCommissionMode === 'none'
-                    ? '0%'
-                    : c.staffCommissionMode === 'fixed'
-                      ? '50%'
-                      : '5%'}
-                </span>
-              </div>
-              <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
-                AED {fmt(summary[c.key])}
-              </div>
-            </button>
-          ))}
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1100px] text-xs border-collapse">
+            <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[10px] font-bold">
+              <tr>
+                <th className="border-b border-slate-200 px-3 py-2 text-left">Counter</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-left">Staff Rule</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-center">Entries</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Cash Sale</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Card Sale</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Entry Fee</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Total Sale</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Guide Comm.</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Staff Comm.</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Emergency</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Petty (TC→SM)</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Net Sales</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Handover</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {counterBreakdown.map((row) => (
+                <tr
+                  key={row.key}
+                  onClick={() => setSelectedCounter((prev) => (prev === row.key ? 'all' : row.key))}
+                  className={`cursor-pointer transition ${
+                    selectedCounter === row.key ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">{row.label}</td>
+                  <td className="px-2.5 py-2 text-[11px] text-slate-500 whitespace-nowrap">{row.ruleLabel}</td>
+                  <td className="px-2.5 py-2 text-center font-mono text-slate-600 tabular-nums">{row.entries}</td>
+                  <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">{fmt(row.cashSale)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">{fmt(row.cardSale)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono text-emerald-700 tabular-nums">
+                    {row.key === 'supermarket' ? fmt(row.entryFee) : '—'}
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
+                    {fmt(row.grossTotal)}
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">{fmt(row.guideCommission)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">{fmt(row.staffCommission)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono text-amber-700 tabular-nums">{fmt(row.emergencyFund)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono text-slate-800 tabular-nums">
+                    {row.key === 'supermarket' ? fmt(row.pettyCashTicketToSupermarket) : '—'}
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                    {fmt(row.netCounterSales)}
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
+                    {fmt(row.cashHandoverTotal)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
 
