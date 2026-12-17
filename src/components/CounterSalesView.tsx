@@ -9,7 +9,9 @@ import {
   buildCounterSalesCsv,
   computeSingleCounterEntry,
   computeSupermarketCarryForwardMap,
+  deductGuideBeforeStaffCommission,
   filterCounterSales,
+  findDuplicateCounterSaleRecord,
   getCounterDefinition,
   getCounterLabel,
   getRecordCounterKey,
@@ -76,6 +78,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   const [cashSale, setCashSale] = useState('');
   const [cardSale, setCardSale] = useState('');
   const [entryFee, setEntryFee] = useState('');
+  const [dailyWages, setDailyWages] = useState('');
   const [guideCommission, setGuideCommission] = useState('');
   const [staffCommissionMode, setStaffCommissionMode] = useState<StaffCommissionInputMode>('none');
   const [staffCommissionRate, setStaffCommissionRate] = useState(
@@ -105,6 +108,21 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   const showSupermarketFields = isSupermarketCounter(counter);
   const showStaffCommission = hasStaffCommission(counter);
 
+  const duplicateEntry = useMemo(
+    () => findDuplicateCounterSaleRecord(records, date, counter, editingId),
+    [records, date, counter, editingId]
+  );
+
+  const recordedCountersOnDate = useMemo(() => {
+    const set = new Set<CounterKey>();
+    for (const def of COUNTER_DEFINITIONS) {
+      if (findDuplicateCounterSaleRecord(records, date, def.key, editingId)) {
+        set.add(def.key);
+      }
+    }
+    return set;
+  }, [records, date, editingId]);
+
   const liveTotals = useMemo(
     () =>
       computeSingleCounterEntry({
@@ -112,6 +130,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
         cashSale: Number(cashSale) || 0,
         cardSale: Number(cardSale) || 0,
         entryFee: showSupermarketFields ? Number(entryFee) || 0 : 0,
+        dailyWages: showSupermarketFields ? Number(dailyWages) || 0 : 0,
         guideCommission: Number(guideCommission) || 0,
         staffCommissionMode: showSupermarketFields ? 'none' : staffCommissionMode,
         staffCommissionRate:
@@ -127,6 +146,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       cashSale,
       cardSale,
       entryFee,
+      dailyWages,
       guideCommission,
       staffCommissionMode,
       staffCommissionRate,
@@ -136,6 +156,11 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       showSupermarketFields,
     ]
   );
+
+  const deductsGuideFromStaffBase = deductGuideBeforeStaffCommission(counter);
+  const liveCommissionBase = deductsGuideFromStaffBase
+    ? Math.max(0, round2(liveTotals.grossTotal - liveTotals.guideCommission))
+    : liveTotals.grossTotal;
 
   const filteredRecords = useMemo(
     () =>
@@ -190,7 +215,10 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     liveTotals.cashSale + liveTotals.pettyCashTicketToSupermarket
   );
   const liveSmDeductions = round2(
-    liveTotals.entryFee + liveTotals.guideCommission + liveTotals.emergencyFund
+    liveTotals.entryFee +
+      liveTotals.guideCommission +
+      liveTotals.dailyWages +
+      liveTotals.emergencyFund
   );
   const liveSmClosingCarryForward = round2(previousSmCarryForward + liveTotals.cashHandoverTotal);
 
@@ -221,6 +249,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     // Clear Supermarket-only fields when switching to another counter
     if (!isSupermarketCounter(next)) {
       setEntryFee('');
+      setDailyWages('');
       setPettyCashTicketToSupermarket('');
       setOpeningCarryForwardInput('');
       setPostPettyCashToCashbook(false);
@@ -234,6 +263,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     setCashSale('');
     setCardSale('');
     setEntryFee('');
+    setDailyWages('');
     setGuideCommission('');
     applyDefaultStaffCommissionForCounter(counter);
     setEmergencyFund('');
@@ -260,6 +290,11 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     setEntryFee(
       isSupermarketCounter(recCounter) && rec.entryFee && rec.entryFee > 0
         ? String(rec.entryFee)
+        : ''
+    );
+    setDailyWages(
+      isSupermarketCounter(recCounter) && rec.dailyWages && rec.dailyWages > 0
+        ? String(rec.dailyWages)
         : ''
     );
     setGuideCommission(rec.guideCommission > 0 ? String(rec.guideCommission) : '');
@@ -311,15 +346,10 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       return;
     }
 
-    if (
-      liveTotals.grossTotal <= 0 &&
-      liveTotals.guideCommission <= 0 &&
-      liveTotals.staffCommission <= 0 &&
-      liveTotals.emergencyFund <= 0 &&
-      liveTotals.pettyCashTicketToSupermarket <= 0 &&
-      !hasManualOpeningCarryForward
-    ) {
-      setFormError('Enter a Cash Sale, Card Sale, Entry Fee, Commission, Fund, Petty Cash, or Carry Forward amount.');
+    if (duplicateEntry) {
+      setFormError(
+        `${getCounterLabel(counter)} already has an entry on ${date.trim()}. Double entry on the same date is not allowed — edit the existing entry instead.`
+      );
       return;
     }
 
@@ -368,16 +398,27 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       }
 
       const label = getCounterLabel(counter);
+      const isZeroEntry =
+        record.grossTotal === 0 &&
+        (record.entryFee ?? 0) === 0 &&
+        (record.dailyWages ?? 0) === 0 &&
+        record.guideCommission === 0 &&
+        record.staffCommission === 0 &&
+        record.emergencyFund === 0 &&
+        record.pettyCashTicketToSupermarket === 0 &&
+        !hasManualOpeningCarryForward;
       setSuccessMsg(
         editingId
           ? `Updated ${label} entry for ${record.date}.`
-          : showSupermarketFields
-            ? `Saved Supermarket entry for ${record.date} — Total Sale AED ${fmt(record.grossTotal)}, Day Cash in Hand AED ${fmt(record.cashHandoverTotal)}, Carry Forward AED ${fmt(round2(previousSmCarryForward + record.cashHandoverTotal))}.`
-            : `Saved ${label} entry for ${record.date} — Total AED ${fmt(record.grossTotal)}${
-                record.staffCommissionRate > 0
-                  ? `, Staff ${record.staffCommissionRate}% AED ${fmt(record.staffCommission)}`
-                  : ''
-              }.`
+          : isZeroEntry
+            ? `Saved ${label} Zero Sale entry for ${record.date} (AED 0.00).`
+            : showSupermarketFields
+              ? `Saved Supermarket entry for ${record.date} — Total Sale AED ${fmt(record.grossTotal)}, Day Cash in Hand AED ${fmt(record.cashHandoverTotal)}, Carry Forward AED ${fmt(round2(previousSmCarryForward + record.cashHandoverTotal))}.`
+              : `Saved ${label} entry for ${record.date} — Total AED ${fmt(record.grossTotal)}${
+                  record.staffCommissionRate > 0
+                    ? `, Staff ${record.staffCommissionRate}% AED ${fmt(record.staffCommission)}`
+                    : ''
+                }.`
       );
       resetForm();
     } catch (err) {
@@ -443,7 +484,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               Counter Sales &amp; Commissions
             </h2>
             <p className="text-xs text-slate-500">
-              Supermarket: Cash + Card sale, Cash + Petty Cash minus Entry Fee &amp; Guide Commission = Cash Balance in Hand (Carry Forward). Staff Commission offers customizable options (None, Fixed AED Amount, or Custom %); Juice, Pop Corn, Ice Cream, Necklace &amp; Sand Art default to 50%.
+              Supermarket: Cash + Card sale, Cash + Petty Cash minus Entry Fee, Guide Commission &amp; Daily Wages = Cash Balance in Hand (Carry Forward). Sand Art, Necklace &amp; Juice deduct Guide Commission before Staff Commission %; Pop Corn &amp; Ice Cream default to 50% (customizable).
             </p>
           </div>
         </div>
@@ -530,6 +571,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               {COUNTER_DEFINITIONS.map((c) => (
                 <option key={c.key} value={c.key}>
                   {c.label}
+                  {recordedCountersOnDate.has(c.key) ? ' (Already Entered)' : ''}
                 </option>
               ))}
             </select>
@@ -595,11 +637,31 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Less Commissions, Staff Sales Commission (conditional), Emergency Fund, Petty Cash (Supermarket only) */}
+        {duplicateEntry && (
+          <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-xl px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 font-semibold">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                {getCounterLabel(counter)} already has a saved entry on {date.trim()} (Total: AED{' '}
+                {fmt(duplicateEntry.grossTotal)}). Double entry on the same date is not allowed.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => handleEditRow(duplicateEntry)}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition shrink-0"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              Edit Existing Entry
+            </button>
+          </div>
+        )}
+
+        {/* Row 2: Less Commissions, Daily Wages (Supermarket only), Staff Sales Commission (conditional), Emergency Fund, Petty Cash (Supermarket only) */}
         <div
           className={`grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 ${
             showSupermarketFields
-              ? 'lg:grid-cols-4'
+              ? 'lg:grid-cols-5'
               : showStaffCommission
                 ? 'lg:grid-cols-3'
                 : 'lg:grid-cols-2'
@@ -620,6 +682,24 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
             />
           </div>
+
+          {showSupermarketFields && (
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-rose-700 mb-1">
+                Less: Daily Wages (SM Cash)
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                placeholder="0.00"
+                value={dailyWages}
+                onChange={(e) => setDailyWages(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-rose-50/50 border border-rose-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-rose-500 tabular-nums"
+              />
+            </div>
+          )}
 
           {showStaffCommission && (
             <div>
@@ -812,13 +892,14 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
             </div>
             <div>
               <div className="text-[10px] uppercase font-semibold text-slate-500">
-                Less: Entry Fee &amp; Guide
+                Less: Fee, Guide &amp; Wages
               </div>
               <div className="font-bold text-rose-700 tabular-nums">
                 - {fmt(liveSmDeductions)}
               </div>
               <div className="text-[10px] text-slate-500 tabular-nums">
                 Fee {fmt(liveTotals.entryFee)} + Guide {fmt(liveTotals.guideCommission)}
+                {liveTotals.dailyWages > 0 ? ` + Wages ${fmt(liveTotals.dailyWages)}` : ''}
                 {liveTotals.emergencyFund > 0 ? ` + Emg ${fmt(liveTotals.emergencyFund)}` : ''}
               </div>
             </div>
@@ -875,6 +956,11 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               <div className="font-bold text-rose-700 tabular-nums">
                 {liveTotals.staffCommission > 0 ? `- ${fmt(liveTotals.staffCommission)}` : '—'}
               </div>
+              {deductsGuideFromStaffBase && liveTotals.staffCommissionRate > 0 && (
+                <div className="text-[10px] text-slate-500 tabular-nums">
+                  {liveTotals.staffCommissionRate}% of (Sale - Guide: {fmt(liveCommissionBase)})
+                </div>
+              )}
             </div>
             <div>
               <div className="text-[10px] uppercase font-semibold text-slate-500">Net Counter Sales</div>
@@ -914,8 +1000,8 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
 
           <button
             type="submit"
-            disabled={isSaving || isCloudBusy}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0 disabled:opacity-60"
+            disabled={isSaving || isCloudBusy || Boolean(duplicateEntry)}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-sm font-bold shadow-sm transition whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             {isSaving
@@ -1135,6 +1221,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                 <th className="border-b border-slate-200 px-2.5 py-2 text-right">Entry Fee</th>
                 <th className="border-b border-slate-200 px-2.5 py-2 text-right">Total Sale</th>
                 <th className="border-b border-slate-200 px-2.5 py-2 text-right">Guide Comm.</th>
+                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Daily Wages</th>
                 <th className="border-b border-slate-200 px-2.5 py-2 text-right">Staff Comm.</th>
                 <th className="border-b border-slate-200 px-2.5 py-2 text-right">Emergency</th>
                 <th className="border-b border-slate-200 px-2.5 py-2 text-right">Petty (TC→SM)</th>
@@ -1163,6 +1250,9 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                     {fmt(row.grossTotal)}
                   </td>
                   <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">{fmt(row.guideCommission)}</td>
+                  <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
+                    {row.key === 'supermarket' ? fmt(row.dailyWages) : '—'}
+                  </td>
                   <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">{fmt(row.staffCommission)}</td>
                   <td className="px-2.5 py-2 text-right font-mono text-amber-700 tabular-nums">{fmt(row.emergencyFund)}</td>
                   <td className="px-2.5 py-2 text-right font-mono text-slate-800 tabular-nums">
@@ -1189,7 +1279,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           </h3>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1180px] text-xs border-collapse">
+          <table className="w-full min-w-[1260px] text-xs border-collapse">
             <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[10px] font-bold">
               <tr>
                 <th className="border-b border-slate-200 px-3 py-2.5 text-left">Date</th>
@@ -1199,6 +1289,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Entry Fee</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Total Sale</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Guide Comm.</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Daily Wages</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Staff Comm.</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Emergency</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Petty (TC→SM)</th>
@@ -1212,7 +1303,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
             <tbody key={sortOrder} className="divide-y divide-slate-100">
               {filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={15} className="py-10 text-center text-slate-400 text-xs">
+                  <td colSpan={16} className="py-10 text-center text-slate-400 text-xs">
                     No Counter Sales records found for the selected filters.
                   </td>
                 </tr>
@@ -1243,6 +1334,9 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                       </td>
                       <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
                         {fmt(rec.guideCommission)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
+                        {isSm ? fmt(rec.dailyWages ?? 0) : '—'}
                       </td>
                       <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
                         {rec.staffCommission > 0 ? (
@@ -1319,6 +1413,9 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
                     {fmt(summary.guideCommission)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                    {fmt(summary.dailyWages)}
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
                     {fmt(summary.staffCommission)}
