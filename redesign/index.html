@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CashLedger — DXA Cashbook</title>
+<meta name="description" content="Double-entry cash management for Ticket Counter and Supermarket cashbooks.">
+<style>
+  /* Unslop redesign of dxacashbook.vercel.app (CashLedger Pro)
+     Direction: a dispatch-desk ledger. Cream paper, ink navy, one rust accent.
+     Chrome stays quiet; the numbers carry the colour. */
+  :root{
+    --paper:#FAF6F0; --surface:#FFFFFF; --surface-2:#F3EEE5;
+    --ink:#1D293D; --ink-2:#52607A; --ink-3:#8A94A8;
+    --line:rgba(29,41,61,.10); --line-2:rgba(29,41,61,.06);
+    --navy:#0B1E33; --rust:#C2410C; --rust-dark:#9A3409;
+    --in:#177245; --in-bg:#EAF4EE; --out:#B4232A; --out-bg:#FAECEC;
+    --warn:#92600A; --warn-bg:#FBF3DF;
+    --r-ctl:8px; --r-card:14px;
+    --font:"Plus Jakarta Sans",-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{-webkit-text-size-adjust:100%}
+  body{font-family:var(--font);background:var(--paper);color:var(--ink);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+  button{font:inherit;cursor:pointer;background:none;border:none;color:inherit}
+  input,select{font:inherit;color:inherit}
+  :focus-visible{outline:2px solid var(--rust);outline-offset:2px;border-radius:4px}
+  .num{font-variant-numeric:tabular-nums}
+  .mono{font-family:var(--mono);font-size:12px}
+
+  /* ---------- shell ---------- */
+  .shell{display:flex;min-height:100vh}
+  .side{width:248px;flex:0 0 248px;background:var(--navy);color:#D7DEE9;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+  .brand{display:flex;align-items:center;gap:10px;padding:20px 20px 16px}
+  .brand-mark{width:32px;height:32px;border-radius:8px;background:var(--rust);color:#fff;display:grid;place-items:center;font-weight:600;font-size:15px;flex:0 0 32px}
+  .brand-name{color:#fff;font-weight:600;font-size:15px;line-height:1.2}
+  .brand-sub{font-size:12px;color:#93A3BC}
+  .nav{flex:1;overflow-y:auto;padding:4px 12px 16px}
+  .nav-group{margin-top:20px}
+  .nav-group:first-child{margin-top:8px}
+  .nav-label{font-size:12px;color:#7E8FA9;padding:0 8px;margin-bottom:6px}
+  .nav-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:7px 8px;border-radius:var(--r-ctl);color:#C3CEDD;font-size:14px;transition:background-color .16s,color .16s}
+  .nav-item svg{width:16px;height:16px;flex:0 0 16px;stroke-width:1.5}
+  .nav-item:hover{background:rgba(255,255,255,.06);color:#fff}
+  .nav-item.active{background:rgba(255,255,255,.10);color:#fff;font-weight:500}
+  .nav-item .count{margin-left:auto;font-size:12px;color:#93A3BC;font-variant-numeric:tabular-nums}
+  .side-foot{padding:16px 20px;border-top:1px solid rgba(255,255,255,.10);font-size:12px;color:#93A3BC}
+  .sync{display:flex;align-items:center;gap:8px;color:#D7DEE9;font-size:13px;margin-bottom:4px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#3FA46A;flex:0 0 8px}
+  .dot.pending{background:#D9A13B}
+
+  .main{flex:1;min-width:0;padding:28px 32px 56px;max-width:1280px;margin:0 auto;width:100%}
+  .topbar{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:24px}
+  .topbar h1{font-size:24px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
+  .topbar .sub{color:var(--ink-2);margin-top:2px}
+  .topbar .spacer{flex:1}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:var(--r-ctl);font-weight:500;font-size:14px;border:1px solid var(--line);background:var(--surface);transition:background-color .16s,border-color .16s}
+  .btn:hover{background:var(--surface-2)}
+  .btn svg{width:16px;height:16px;stroke-width:1.5}
+  .btn-primary{background:var(--rust);border-color:var(--rust);color:#fff}
+  .btn-primary:hover{background:var(--rust-dark)}
+  .btn-quiet{border-color:transparent;background:transparent;color:var(--ink-2)}
+  .btn-quiet:hover{background:var(--surface-2);color:var(--ink)}
+
+  .view{display:none}
+  .view.on{display:block;animation:rise .24s ease-out}
+  @keyframes rise{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){.view.on{animation:none}*{transition:none!important}}
+
+  /* ---------- dashboard ---------- */
+  .registers{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:16px;margin-bottom:16px}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-card);padding:20px 24px}
+  .card-label{font-size:13px;color:var(--ink-2);display:flex;align-items:center;gap:8px}
+  .card-label .tag{margin-left:auto}
+  .balance{font-size:32px;font-weight:600;letter-spacing:-.02em;margin:6px 0 2px}
+  .balance .cur{font-size:15px;font-weight:500;color:var(--ink-3);letter-spacing:0;margin-right:4px}
+  .card-note{font-size:13px;color:var(--ink-3)}
+  .flow{display:flex;gap:24px;margin-top:16px;padding-top:16px;border-top:1px solid var(--line-2)}
+  .flow div{min-width:0}
+  .flow .k{font-size:12px;color:var(--ink-3)}
+  .flow .v{font-weight:500;font-variant-numeric:tabular-nums}
+  .v-in{color:var(--in)} .v-out{color:var(--out)}
+  .card-total{background:var(--navy);border-color:var(--navy);color:#D7DEE9}
+  .card-total .card-label,.card-total .card-note{color:#93A3BC}
+  .card-total .balance{color:#fff}
+  .card-total .balance .cur{color:#93A3BC}
+  .card-total .flow{border-top-color:rgba(255,255,255,.12)}
+  .card-total .flow .k{color:#7E8FA9}
+  .card-total .v-in{color:#6FCF97}.card-total .v-out{color:#F19A9E}
+
+  .grid-2{display:grid;grid-template-columns:1.6fr 1fr;gap:16px;align-items:start}
+  .panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-card);min-width:0;overflow:hidden}
+  .card{min-width:0}
+  .panel-head{display:flex;align-items:center;gap:12px;padding:16px 24px;border-bottom:1px solid var(--line-2)}
+  .panel-head h2{font-size:15px;font-weight:600}
+  .panel-head .sub{color:var(--ink-3);font-size:13px}
+  .panel-head .spacer{flex:1}
+
+  /* day flow chart: one accent, receipts vs payments */
+  .chart{padding:20px 24px 12px}
+  .bars{display:flex;align-items:flex-end;gap:6px;height:132px;border-bottom:1px solid var(--line)}
+  .bar-group{flex:1;display:flex;align-items:flex-end;justify-content:center;gap:3px;height:100%}
+  .bar{width:12px;border-radius:3px 3px 0 0}
+  .bar.in{background:var(--in)}
+  .bar.out{background:#D8DEE8}
+  .bar.today-in{background:var(--rust)}
+  .chart-x{display:flex;gap:6px;padding:8px 0 4px}
+  .chart-x span{flex:1;text-align:center;font-size:11px;color:var(--ink-3);font-family:var(--mono)}
+  .legend{display:flex;gap:20px;padding:8px 24px 16px;font-size:12px;color:var(--ink-2)}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+
+  .tally{padding:8px 24px 16px}
+  .tally-row{display:flex;align-items:baseline;gap:12px;padding:10px 0;border-bottom:1px solid var(--line-2)}
+  .tally-row:last-child{border-bottom:none}
+  .tally-row .k{color:var(--ink-2)}
+  .tally-row .dots{flex:1;border-bottom:1px dotted rgba(29,41,61,.25);transform:translateY(-3px)}
+  .tally-row .v{font-weight:500;font-variant-numeric:tabular-nums}
+  .tally-row.total .k,.tally-row.total .v{font-weight:600;color:var(--ink)}
+  .stamp{display:inline-block;margin:4px 24px 20px;padding:6px 10px;border:1px dashed rgba(194,65,12,.55);border-radius:6px;color:var(--rust-dark);font-size:12px;font-weight:500;transform:rotate(-1deg)}
+
+  /* ---------- tables ---------- */
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+  .search{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-ctl);padding:0 12px;height:38px;min-width:220px;flex:0 1 300px}
+  .search svg{width:16px;height:16px;color:var(--ink-3);stroke-width:1.5}
+  .search input{border:none;outline:none;background:none;width:100%}
+  .select{height:38px;border:1px solid var(--line);border-radius:var(--r-ctl);background:var(--surface);padding:0 10px}
+  .seg{display:flex;background:var(--surface-2);border-radius:var(--r-ctl);padding:3px}
+  .seg button{padding:5px 12px;border-radius:6px;color:var(--ink-2);font-weight:500;transition:background-color .16s,color .16s}
+  .seg button.active{background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgba(29,41,61,.08)}
+
+  .table-wrap{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-card);overflow-x:auto}
+  table{width:100%;border-collapse:collapse;min-width:760px}
+  th{font-size:12px;font-weight:500;color:var(--ink-3);text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:12px 16px;border-bottom:1px solid var(--line-2);vertical-align:middle}
+  tr:last-child td{border-bottom:none}
+  tbody tr{transition:background-color .16s}
+  tbody tr:hover{background:#FCFAF6}
+  td.r,th.r{text-align:right}
+  .amt{font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .desc{font-weight:500}
+  .desc-sub{font-size:12px;color:var(--ink-3)}
+  .date-cell{white-space:nowrap;color:var(--ink-2)}
+  .tag{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;padding:2px 8px;border-radius:999px;white-space:nowrap}
+  .tag::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+  .tag-in{background:var(--in-bg);color:var(--in)}
+  .tag-out{background:var(--out-bg);color:var(--out)}
+  .tag-move{background:#EDF0F5;color:var(--ink-2)}
+  .tag-warn{background:var(--warn-bg);color:var(--warn)}
+  .row-actions{display:flex;gap:4px;justify-content:flex-end}
+  .icon-btn{width:32px;height:32px;display:grid;place-items:center;border-radius:var(--r-ctl);color:var(--ink-3);transition:background-color .16s,color .16s}
+  .icon-btn:hover{background:var(--surface-2);color:var(--ink)}
+  .icon-btn svg{width:16px;height:16px;stroke-width:1.5}
+  tfoot td{border-top:1px solid var(--line);border-bottom:none;font-weight:600;background:#FCFAF6}
+
+  .summary-strip{display:flex;gap:32px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-card);padding:16px 24px;margin-bottom:16px}
+  .summary-strip .k{font-size:12px;color:var(--ink-3)}
+  .summary-strip .v{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+
+  .empty{padding:48px 24px;text-align:center;color:var(--ink-2)}
+  .empty h3{font-size:15px;font-weight:600;color:var(--ink);margin-bottom:4px}
+
+  /* ---------- modal ---------- */
+  .scrim{position:fixed;inset:0;background:rgba(11,30,51,.45);display:none;place-items:center;padding:20px;z-index:50}
+  .scrim.on{display:grid}
+  .modal{background:var(--surface);border-radius:16px;width:100%;max-width:520px;max-height:90vh;overflow-y:auto;animation:rise .2s ease-out}
+  .modal-head{display:flex;align-items:center;padding:20px 24px 0}
+  .modal-head h2{font-size:17px;font-weight:600}
+  .modal-body{padding:20px 24px}
+  .modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:0 24px 20px}
+  .field{margin-bottom:16px}
+  .field label{display:block;font-size:13px;font-weight:500;margin-bottom:6px}
+  .field input,.field select,.field textarea{width:100%;border:1px solid var(--line);border-radius:var(--r-ctl);padding:9px 12px;background:var(--surface);outline:none;transition:border-color .16s}
+  .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--rust)}
+  .field-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .type-seg{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .type-seg button{border:1px solid var(--line);border-radius:var(--r-ctl);padding:10px;font-weight:500;color:var(--ink-2);transition:border-color .16s,color .16s,background-color .16s}
+  .type-seg button.active{border-color:var(--rust);color:var(--rust-dark);background:#FDF3EC}
+
+  .sample-note{margin-top:20px;font-size:12px;color:var(--ink-3)}
+  .mobile-bar{display:none}
+
+  @media (max-width:960px){
+    .registers{grid-template-columns:1fr}
+    .grid-2{grid-template-columns:1fr}
+  }
+  @media (max-width:720px){
+    .side{display:none}
+    .main{padding:20px 16px 96px}
+    .topbar h1{font-size:20px}
+    .balance{font-size:28px}
+    .mobile-bar{display:flex;position:fixed;left:0;right:0;bottom:0;background:var(--navy);padding:8px 8px calc(8px + env(safe-area-inset-bottom));z-index:40}
+    .mobile-bar button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;border-radius:8px;color:#93A3BC;font-size:11px}
+    .mobile-bar button svg{width:20px;height:20px;stroke-width:1.5}
+    .mobile-bar button.active{color:#fff;background:rgba(255,255,255,.10)}
+    .field-row{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- ============ sidebar ============ -->
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-mark">C</div>
+      <div>
+        <div class="brand-name">CashLedger</div>
+        <div class="brand-sub">DXA cashbooks</div>
+      </div>
+    </div>
+    <nav class="nav" id="nav">
+      <div class="nav-group">
+        <button class="nav-item active" data-view="dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Dashboard</button>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">Cashbooks</div>
+        <button class="nav-item" data-view="ticket"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6Z"/><path d="M13 5v2M13 11v2M13 17v2"/></svg>Ticket Counter<span class="count num">12,480</span></button>
+        <button class="nav-item" data-view="supermarket"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 7h16l-1.5 11a2 2 0 0 1-2 1.7h-9A2 2 0 0 1 5.5 18L4 7Z"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></svg>Supermarket<span class="count num">8,215</span></button>
+        <button class="nav-item" data-view="all"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16M4 12h16M4 18h16"/></svg>All Transactions</button>
+        <button class="nav-item" data-view="sheet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>Master Excel Sheet</button>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">Operations</div>
+        <button class="nav-item" data-view="payroll"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5M16 4.6a3.5 3.5 0 0 1 0 6.8M17.5 15.3c2 .6 3.5 2.2 4 4.7"/></svg>Staff Payroll</button>
+        <button class="nav-item" data-view="counter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>Counter Sales</button>
+        <button class="nav-item" data-view="accounts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4a2 2 0 0 0-2-2H6.5A2.5 2.5 0 0 0 4 4.5v15Z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>Chart of Accounts</button>
+        <button class="nav-item" data-view="bankpay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 21h18M4 18h16M6 18v-7M10 18v-7M14 18v-7M18 18v-7M12 3 3 8h18l-9-5Z"/></svg>Bank Payments</button>
+        <button class="nav-item" data-view="collections"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>Bank &amp; Collections</button>
+        <button class="nav-item" data-view="expenses"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2V2Z"/><path d="M9 7h6M9 11h6"/></svg>Expenses (VAT)</button>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">Reports</div>
+        <button class="nav-item" data-view="report"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M9 15v-3M12 15V9M15 15v-5"/></svg>Comprehensive Report</button>
+        <button class="nav-item" data-view="combined"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>Combined Expense Report</button>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">Reconcile &amp; audit</div>
+        <button class="nav-item" data-view="tally"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3v18M5 7l7-4 7 4M3 13l2-6 2 6a3.5 3.5 0 0 1-4 0ZM17 13l2-6 2 6a3.5 3.5 0 0 1-4 0ZM8 21h8"/></svg>Physical Cash Tally</button>
+        <button class="nav-item" data-view="sync"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>Excel vs Database Sync</button>
+        <button class="nav-item" data-view="audit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10Z"/><path d="m9 11.5 2 2 4-4"/></svg>Audit &amp; Tests</button>
+      </div>
+      <div class="nav-group">
+        <button class="nav-item" data-view="help"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.3A2.6 2.6 0 1 1 12 12.5V14M12 17.5h.01"/></svg>Help &amp; Tutorial</button>
+      </div>
+    </nav>
+    <div class="side-foot">
+      <div class="sync"><span class="dot"></span>Connected</div>
+      <div>All changes saved to cloud</div>
+    </div>
+  </aside>
+
+  <!-- ============ main ============ -->
+  <main class="main">
+
+    <!-- Dashboard -->
+    <section class="view on" id="view-dashboard">
+      <div class="topbar">
+        <div>
+          <h1>Dashboard</h1>
+          <div class="sub">Thursday, 17 December 2026 · both registers</div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Import Excel</button>
+        <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 15V3m0 0 4 4m-4-4L8 7M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Export</button>
+        <button class="btn btn-primary" data-open-modal><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 5v14M5 12h14"/></svg>New transaction</button>
+      </div>
+
+      <div class="registers">
+        <div class="card">
+          <div class="card-label">Ticket Counter cash <span class="tag tag-in">Open</span></div>
+          <div class="balance num"><span class="cur">AED</span>12,480.50</div>
+          <div class="card-note">Independent register ledger</div>
+          <div class="flow">
+            <div><div class="k">Receipts today</div><div class="v v-in num">+3,240.00</div></div>
+            <div><div class="k">Payments today</div><div class="v v-out num">−1,105.75</div></div>
+            <div><div class="k">Net</div><div class="v num">+2,134.25</div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-label">Supermarket cash <span class="tag tag-in">Open</span></div>
+          <div class="balance num"><span class="cur">AED</span>8,215.25</div>
+          <div class="card-note">Includes counter collections</div>
+          <div class="flow">
+            <div><div class="k">Receipts today</div><div class="v v-in num">+1,860.00</div></div>
+            <div><div class="k">Payments today</div><div class="v v-out num">−642.40</div></div>
+            <div><div class="k">Net</div><div class="v num">+1,217.60</div></div>
+          </div>
+        </div>
+        <div class="card card-total">
+          <div class="card-label">Combined total cash</div>
+          <div class="balance num"><span class="cur">AED</span>20,695.75</div>
+          <div class="card-note">Ticket Counter + Supermarket</div>
+          <div class="flow">
+            <div><div class="k">Receipts today</div><div class="v v-in num">+5,100.00</div></div>
+            <div><div class="k">Payments today</div><div class="v v-out num">−1,748.15</div></div>
+            <div><div class="k">Net</div><div class="v num">+3,351.85</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2>Cash flow, last 14 days</h2><div class="sub">Daily receipts and payments, both registers</div></div>
+            <div class="spacer"></div>
+            <div class="seg" role="tablist"><button class="active">14 days</button><button>30 days</button><button>Month</button></div>
+          </div>
+          <div class="chart">
+            <div class="bars" id="bars"></div>
+            <div class="chart-x" id="bars-x"></div>
+          </div>
+          <div class="legend">
+            <span><i style="background:var(--in)"></i>Receipts</span>
+            <span><i style="background:#D8DEE8"></i>Payments</span>
+            <span><i style="background:var(--rust)"></i>Today</span>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><div><h2>Today's tally</h2><div class="sub">Counts against the ledger</div></div></div>
+          <div class="tally">
+            <div class="tally-row"><span class="k">Opening balance</span><span class="dots"></span><span class="v num">17,343.90</span></div>
+            <div class="tally-row"><span class="k">Receipts</span><span class="dots"></span><span class="v v-in num">+5,100.00</span></div>
+            <div class="tally-row"><span class="k">Payments</span><span class="dots"></span><span class="v v-out num">−1,748.15</span></div>
+            <div class="tally-row"><span class="k">Bank deposits</span><span class="dots"></span><span class="v num">0.00</span></div>
+            <div class="tally-row total"><span class="k">Expected cash</span><span class="dots"></span><span class="v num">20,695.75</span></div>
+            <div class="tally-row"><span class="k">Physical count</span><span class="dots"></span><span class="v num">—</span></div>
+          </div>
+          <span class="stamp">Double-entry check · balanced</span>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:16px">
+        <div class="panel-head">
+          <div><h2>Latest transactions</h2><div class="sub">Across both registers</div></div>
+          <div class="spacer"></div>
+          <button class="btn btn-quiet" data-goto="all">View all</button>
+        </div>
+        <div class="table-wrap" style="border:none;border-radius:0">
+          <table>
+            <thead><tr><th>Date</th><th>Description</th><th>Register</th><th>Type</th><th class="r">Amount (AED)</th><th class="r">Running balance</th></tr></thead>
+            <tbody id="latest-rows"></tbody>
+          </table>
+        </div>
+      </div>
+      <p class="sample-note">Redesign preview — figures shown are sample data.</p>
+    </section>
+
+    <!-- Cashbook (Ticket Counter / Supermarket / All share this layout) -->
+    <section class="view" id="view-cashbook">
+      <div class="topbar">
+        <div>
+          <h1 id="cashbook-title">Ticket Counter</h1>
+          <div class="sub" id="cashbook-sub">December 2026 · independent register ledger</div>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Import</button>
+        <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 15V3m0 0 4 4m-4-4L8 7M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Export Excel</button>
+        <button class="btn btn-primary" data-open-modal><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 5v14M5 12h14"/></svg>New transaction</button>
+      </div>
+
+      <div class="summary-strip">
+        <div><div class="k">Opening balance</div><div class="v num">10,346.25</div></div>
+        <div><div class="k">Receipts</div><div class="v v-in num">+3,240.00</div></div>
+        <div><div class="k">Payments</div><div class="v v-out num">−1,105.75</div></div>
+        <div><div class="k">Total net cash</div><div class="v num">12,480.50</div></div>
+      </div>
+
+      <div class="toolbar">
+        <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" placeholder="Search description or category" id="tx-search"></label>
+        <select class="select" aria-label="Type"><option>All types</option><option>Receipt / Sale</option><option>Expense</option><option>Counter Collection</option><option>Bank Withdrawal</option><option>Transfer</option><option>Shortage</option><option>Surplus</option></select>
+        <select class="select" aria-label="Status"><option>All statuses</option><option>Posted</option><option>Pending sync</option></select>
+        <div class="spacer" style="flex:1"></div>
+        <div class="seg"><button>Day</button><button class="active">Month</button><button>All</button></div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>Date</th><th>Description</th><th>Category</th><th>Type</th><th>Status</th>
+            <th class="r">Receipt (AED)</th><th class="r">Payment (AED)</th><th class="r">Balance</th><th class="r"><span class="desc-sub">Actions</span></th>
+          </tr></thead>
+          <tbody id="tx-rows"></tbody>
+          <tfoot><tr><td colspan="5">Filtered totals</td><td class="r amt v-in">3,240.00</td><td class="r amt v-out">1,105.75</td><td class="r amt">12,480.50</td><td></td></tr></tfoot>
+        </table>
+      </div>
+      <p class="sample-note">Redesign preview — figures shown are sample data.</p>
+    </section>
+
+    <!-- Placeholder views keep the full navigation honest -->
+    <section class="view" id="view-placeholder">
+      <div class="topbar"><div><h1 id="ph-title">View</h1><div class="sub">Same screen, same data — restyled in the full build</div></div></div>
+      <div class="panel"><div class="empty">
+        <h3 id="ph-name">This view</h3>
+        <p>The redesign shell, type, colour and table system apply here unchanged.<br>Dashboard and Cashbook show the finished treatment.</p>
+      </div></div>
+    </section>
+  </main>
+</div>
+
+<!-- mobile tab bar -->
+<nav class="mobile-bar" id="mobile-bar">
+  <button class="active" data-view="dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Dashboard</button>
+  <button data-view="ticket"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6Z"/></svg>Ticket</button>
+  <button data-view="supermarket"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 7h16l-1.5 11a2 2 0 0 1-2 1.7h-9A2 2 0 0 1 5.5 18L4 7Z"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></svg>Market</button>
+  <button data-view="counter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>Sales</button>
+  <button data-view="report"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>Reports</button>
+</nav>
+
+<!-- new transaction modal -->
+<div class="scrim" id="scrim" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal">
+    <div class="modal-head"><h2 id="modal-title">New transaction</h2><div style="flex:1"></div>
+      <button class="icon-btn" id="modal-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div class="modal-body">
+      <div class="field"><label>Type</label>
+        <div class="type-seg" id="type-seg">
+          <button class="active">Receipt / Sale</button><button>Expense</button><button>Transfer</button>
+        </div></div>
+      <div class="field-row">
+        <div class="field"><label for="f-register">Register</label>
+          <select id="f-register"><option>Ticket Counter</option><option>Supermarket</option></select></div>
+        <div class="field"><label for="f-date">Date</label><input id="f-date" type="date" value="2026-12-17"></div>
+      </div>
+      <div class="field"><label for="f-desc">Description</label><input id="f-desc" type="text" placeholder="e.g. Evening safari collections"></div>
+      <div class="field-row">
+        <div class="field"><label for="f-cat">Category</label>
+          <select id="f-cat"><option>Counter Collection</option><option>Ticket Sales</option><option>Supermarket Sales</option><option>Fuel</option><option>Staff Advance</option><option>Bank Deposit</option><option>Petty Cash</option></select></div>
+        <div class="field"><label for="f-amt">Amount (AED)</label><input id="f-amt" type="number" min="0" step="0.01" placeholder="0.00" class="num"></div>
+      </div>
+      <div class="field" style="margin-bottom:0"><label for="f-note">Note <span style="color:var(--ink-3);font-weight:400">(optional)</span></label>
+        <textarea id="f-note" rows="2"></textarea></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="modal-cancel">Cancel</button>
+      <button class="btn btn-primary">Post transaction</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const fmt = n => n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+
+  /* sample data — preview only */
+  const tx = [
+    {d:'17 Dec', desc:'Evening safari ticket collections', sub:'Counter 1 · cash', cat:'Counter Collection', type:'in',  label:'Receipt',  amt:1840.00, bal:12480.50, status:'Posted'},
+    {d:'17 Dec', desc:'Fuel — Land Cruiser convoy', sub:'Paid to driver', cat:'Fuel', type:'out', label:'Expense', amt:420.00, bal:10640.50, status:'Posted'},
+    {d:'17 Dec', desc:'Morning safari collections', sub:'Counter 2 · cash', cat:'Counter Collection', type:'in', label:'Receipt', amt:960.00, bal:11060.50, status:'Posted'},
+    {d:'17 Dec', desc:'Camp supplies — coffee, dates, water', sub:'Petty cash', cat:'Petty Cash', type:'out', label:'Expense', amt:315.75, bal:10100.50, status:'Pending sync'},
+    {d:'17 Dec', desc:'Quad bike add-on sales', sub:'Counter 1', cat:'Ticket Sales', type:'in', label:'Receipt', amt:440.00, bal:10416.25, status:'Posted'},
+    {d:'17 Dec', desc:'Staff advance', sub:'Guide — partial salary', cat:'Staff Advance', type:'out', label:'Expense', amt:370.00, bal:9976.25, status:'Posted'},
+    {d:'16 Dec', desc:'Bank deposit — Mashreq', sub:'Previous day collections', cat:'Bank Deposit', type:'move', label:'Transfer', amt:5000.00, bal:10346.25, status:'Posted'},
+    {d:'16 Dec', desc:'Evening safari ticket collections', sub:'Counter 1 · cash', cat:'Counter Collection', type:'in', label:'Receipt', amt:2215.00, bal:15346.25, status:'Posted'},
+  ];
+  const tagClass = {in:'tag-in', out:'tag-out', move:'tag-move'};
+  const editIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M17 3a2.8 2.8 0 1 1 4 4L8 20l-5 1 1-5L17 3Z"/></svg>';
+  const trashIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 7h16M9 7V4h6v3M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg>';
+
+  document.getElementById('tx-rows').innerHTML = tx.map(t => `<tr>
+    <td class="date-cell">${t.d}</td>
+    <td><div class="desc">${t.desc}</div><div class="desc-sub">${t.sub}</div></td>
+    <td>${t.cat}</td>
+    <td><span class="tag ${tagClass[t.type]}">${t.label}</span></td>
+    <td>${t.status==='Posted' ? '<span style="color:var(--ink-2)">Posted</span>' : '<span class="tag tag-warn">Pending sync</span>'}</td>
+    <td class="r amt v-in">${t.type==='in' ? fmt(t.amt) : ''}</td>
+    <td class="r amt v-out">${t.type!=='in' ? fmt(t.amt) : ''}</td>
+    <td class="r amt">${fmt(t.bal)}</td>
+    <td><div class="row-actions"><button class="icon-btn" aria-label="Edit">${editIcon}</button><button class="icon-btn" aria-label="Delete">${trashIcon}</button></div></td>
+  </tr>`).join('');
+
+  document.getElementById('latest-rows').innerHTML = tx.slice(0,5).map(t => `<tr>
+    <td class="date-cell">${t.d}</td>
+    <td><div class="desc">${t.desc}</div><div class="desc-sub">${t.cat}</div></td>
+    <td>Ticket Counter</td>
+    <td><span class="tag ${tagClass[t.type]}">${t.label}</span></td>
+    <td class="r amt ${t.type==='in'?'v-in':'v-out'}">${t.type==='in'?'+':'−'}${fmt(t.amt)}</td>
+    <td class="r amt">${fmt(t.bal)}</td>
+  </tr>`).join('');
+
+  /* 14-day chart, sample */
+  const days = [[3200,1400],[4100,1900],[2800,1200],[4600,2300],[3900,1600],[5200,2100],[6100,2600],[4400,1800],[3700,1500],[4900,2000],[5600,2400],[4200,1700],[4800,1900],[5100,1748]];
+  const max = Math.max(...days.flat());
+  document.getElementById('bars').innerHTML = days.map((d,i)=>`<div class="bar-group">
+    <div class="bar ${i===days.length-1?'today-in':'in'}" style="height:${Math.round(d[0]/max*100)}%"></div>
+    <div class="bar out" style="height:${Math.round(d[1]/max*100)}%"></div></div>`).join('');
+  document.getElementById('bars-x').innerHTML = days.map((_,i)=>`<span>${4+i}</span>`).join('');
+
+  /* navigation */
+  const titles = {dashboard:'Dashboard',ticket:'Ticket Counter',supermarket:'Supermarket',all:'All Transactions',
+    sheet:'Master Excel Sheet',payroll:'Staff Payroll',counter:'Counter Sales',accounts:'Chart of Accounts',
+    bankpay:'Bank Payments',collections:'Bank & Collections',expenses:'Expenses (VAT)',report:'Comprehensive Report',
+    combined:'Combined Expense Report',tally:'Physical Cash Tally',sync:'Excel vs Database Sync',audit:'Audit & Tests',help:'Help & Tutorial'};
+  const cashbookViews = {ticket:['Ticket Counter','December 2026 · independent register ledger'],
+    supermarket:['Supermarket','December 2026 · includes counter collections'],
+    all:['All Transactions','December 2026 · both registers']};
+  function show(view){
+    document.querySelectorAll('.view').forEach(v=>v.classList.remove('on'));
+    if(view==='dashboard') document.getElementById('view-dashboard').classList.add('on');
+    else if(cashbookViews[view]){
+      document.getElementById('cashbook-title').textContent = cashbookViews[view][0];
+      document.getElementById('cashbook-sub').textContent = cashbookViews[view][1];
+      document.getElementById('view-cashbook').classList.add('on');
+    } else {
+      document.getElementById('ph-title').textContent = titles[view]||'View';
+      document.getElementById('ph-name').textContent = titles[view]||'This view';
+      document.getElementById('view-placeholder').classList.add('on');
+    }
+    document.querySelectorAll('#nav .nav-item, #mobile-bar button').forEach(b=>b.classList.toggle('active', b.dataset.view===view));
+    window.scrollTo({top:0});
+  }
+  document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>show(b.dataset.view)));
+  document.querySelectorAll('[data-goto]').forEach(b=>b.addEventListener('click',()=>show(b.dataset.goto)));
+  document.querySelectorAll('.seg').forEach(seg=>seg.addEventListener('click',e=>{
+    if(e.target.tagName==='BUTTON'){seg.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');}
+  }));
+
+  /* modal */
+  const scrim = document.getElementById('scrim');
+  document.querySelectorAll('[data-open-modal]').forEach(b=>b.addEventListener('click',()=>scrim.classList.add('on')));
+  const closeModal = ()=>scrim.classList.remove('on');
+  document.getElementById('modal-close').addEventListener('click',closeModal);
+  document.getElementById('modal-cancel').addEventListener('click',closeModal);
+  scrim.addEventListener('click',e=>{if(e.target===scrim)closeModal();});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
+  document.getElementById('type-seg').addEventListener('click',e=>{
+    if(e.target.tagName==='BUTTON'){e.currentTarget.querySelectorAll('button').forEach(b=>b.classList.remove('active'));e.target.classList.add('active');}
+  });
+
+  /* search filter */
+  document.getElementById('tx-search').addEventListener('input',e=>{
+    const q = e.target.value.toLowerCase();
+    document.querySelectorAll('#tx-rows tr').forEach(r=>r.style.display = r.textContent.toLowerCase().includes(q)?'':'none');
+  });
+</script>
+</body>
+</html>
