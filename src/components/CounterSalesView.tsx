@@ -6,6 +6,7 @@ import {
   DEFAULT_STAFF_COMMISSION_RATE,
   buildCounterSalesCsv,
   computeSingleCounterEntry,
+  computeSupermarketCarryForwardMap,
   filterCounterSales,
   getCounterDefinition,
   getCounterLabel,
@@ -13,6 +14,7 @@ import {
   hasStaffCommission,
   isFixedStaffCommission,
   isSupermarketCounter,
+  round2,
   summarizeCounterSales,
 } from '../utils/counterSales';
 import {
@@ -79,6 +81,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   );
   const [emergencyFund, setEmergencyFund] = useState('');
   const [pettyCashTicketToSupermarket, setPettyCashTicketToSupermarket] = useState('');
+  const [openingCarryForwardInput, setOpeningCarryForwardInput] = useState('');
   const [notes, setNotes] = useState('');
   const [postPettyCashToCashbook, setPostPettyCashToCashbook] = useState(false);
 
@@ -150,6 +153,51 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     [filteredRecords]
   );
 
+  const smCarryMap = useMemo(() => computeSupermarketCarryForwardMap(records), [records]);
+
+  const autoPreviousSmCarryForward = useMemo(() => {
+    const smSorted = records
+      .filter((r) => getRecordCounterKey(r) === 'supermarket')
+      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || a.id.localeCompare(b.id));
+
+    if (editingId) {
+      const idx = smSorted.findIndex((r) => r.id === editingId);
+      if (idx > 0) {
+        return smCarryMap.get(smSorted[idx - 1].id)?.closingCarryForward ?? 0;
+      }
+      return 0;
+    }
+
+    const priorSm = smSorted.filter((r) => String(r.date || '') <= date.trim());
+    if (priorSm.length === 0) return 0;
+    return smCarryMap.get(priorSm[priorSm.length - 1].id)?.closingCarryForward ?? 0;
+  }, [records, smCarryMap, editingId, date]);
+
+  const hasManualOpeningCarryForward =
+    showSupermarketFields &&
+    openingCarryForwardInput.trim() !== '' &&
+    Number.isFinite(Number(openingCarryForwardInput));
+
+  const previousSmCarryForward = hasManualOpeningCarryForward
+    ? round2(Number(openingCarryForwardInput))
+    : autoPreviousSmCarryForward;
+
+  const liveSmCashPlusPetty = round2(
+    liveTotals.cashSale + liveTotals.pettyCashTicketToSupermarket
+  );
+  const liveSmDeductions = round2(
+    liveTotals.entryFee + liveTotals.guideCommission + liveTotals.emergencyFund
+  );
+  const liveSmClosingCarryForward = round2(previousSmCarryForward + liveTotals.cashHandoverTotal);
+
+  const latestFilteredSmCarryForward = useMemo(() => {
+    const smFiltered = filteredRecords
+      .filter((r) => getRecordCounterKey(r) === 'supermarket')
+      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || a.id.localeCompare(b.id));
+    if (smFiltered.length === 0) return 0;
+    return smCarryMap.get(smFiltered[smFiltered.length - 1].id)?.closingCarryForward ?? 0;
+  }, [filteredRecords, smCarryMap]);
+
   const handleCounterChange = (next: CounterKey) => {
     const def = getCounterDefinition(next);
     setCounter(next);
@@ -158,6 +206,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     if (!isSupermarketCounter(next)) {
       setEntryFee('');
       setPettyCashTicketToSupermarket('');
+      setOpeningCarryForwardInput('');
       setPostPettyCashToCashbook(false);
     }
     setFormError(null);
@@ -174,6 +223,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     setStaffCommissionRate(String(def.defaultStaffCommissionRate));
     setEmergencyFund('');
     setPettyCashTicketToSupermarket('');
+    setOpeningCarryForwardInput('');
     setNotes('');
     setPostPettyCashToCashbook(false);
     setFormError(null);
@@ -205,6 +255,13 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
         ? String(rec.pettyCashTicketToSupermarket)
         : ''
     );
+    setOpeningCarryForwardInput(
+      isSupermarketCounter(recCounter) &&
+        typeof rec.openingCarryForward === 'number' &&
+        Number.isFinite(rec.openingCarryForward)
+        ? String(rec.openingCarryForward)
+        : ''
+    );
     setNotes(rec.notes || '');
     setPostPettyCashToCashbook(false);
     setFormError(null);
@@ -227,9 +284,10 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       liveTotals.grossTotal <= 0 &&
       liveTotals.guideCommission <= 0 &&
       liveTotals.emergencyFund <= 0 &&
-      liveTotals.pettyCashTicketToSupermarket <= 0
+      liveTotals.pettyCashTicketToSupermarket <= 0 &&
+      !hasManualOpeningCarryForward
     ) {
-      setFormError('Enter a Cash Sale, Card Sale, Entry Fee, Commission, Fund, or Petty Cash amount.');
+      setFormError('Enter a Cash Sale, Card Sale, Entry Fee, Commission, Fund, Petty Cash, or Carry Forward amount.');
       return;
     }
 
@@ -237,6 +295,9 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       id: editingId || createClientRequestId('cs'),
       date: date.trim(),
       ...liveTotals,
+      ...(hasManualOpeningCarryForward
+        ? { openingCarryForward: round2(Number(openingCarryForwardInput)) }
+        : {}),
       notes: notes.trim().slice(0, 300),
     };
 
@@ -278,7 +339,13 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       setSuccessMsg(
         editingId
           ? `Updated ${label} entry for ${record.date}.`
-          : `Saved ${label} entry for ${record.date} — Total AED ${fmt(record.grossTotal)}, Staff ${record.staffCommissionRate}% AED ${fmt(record.staffCommission)}.`
+          : showSupermarketFields
+            ? `Saved Supermarket entry for ${record.date} — Total Sale AED ${fmt(record.grossTotal)}, Day Cash in Hand AED ${fmt(record.cashHandoverTotal)}, Carry Forward AED ${fmt(round2(previousSmCarryForward + record.cashHandoverTotal))}.`
+            : `Saved ${label} entry for ${record.date} — Total AED ${fmt(record.grossTotal)}${
+                record.staffCommissionRate > 0
+                  ? `, Staff ${record.staffCommissionRate}% AED ${fmt(record.staffCommission)}`
+                  : ''
+              }.`
       );
       resetForm();
     } catch (err) {
@@ -344,7 +411,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               Counter Sales &amp; Commissions
             </h2>
             <p className="text-xs text-slate-500">
-              Record each counter separately (Supermarket, Photo, Cafe, Juice, Pop Corn, Ice Cream, Necklace &amp; Sand Art). Entry Fee &amp; TC→SM Petty Cash apply to Supermarket only. Staff Commission: 5% (Supermarket/Photo), none (Cafe), fixed 50% (Juice, Pop Corn, Ice Cream, Necklace, Sand Art).
+              Supermarket: Cash + Card sale, Cash + Petty Cash minus Entry Fee &amp; Guide Commission = Cash Balance in Hand (Carry Forward). Less: Staff Commission (5%) applies only to Photo; 0% in Supermarket &amp; Cafe; fixed 50% in Juice, Pop Corn, Ice Cream, Necklace &amp; Sand Art.
             </p>
           </div>
         </div>
@@ -569,66 +636,153 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           </div>
 
           {showSupermarketFields && (
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1 flex items-center gap-1">
-                <span>Petty Cash</span>
-                <span className="text-[10px] font-bold text-amber-700 inline-flex items-center gap-0.5 normal-case">
-                  (Ticket Counter <ArrowRight className="w-2.5 h-2.5" /> Supermarket)
-                </span>
-              </label>
-              <input
-                type="number"
-                inputMode="decimal"
-                step="any"
-                min="0"
-                placeholder="0.00"
-                value={pettyCashTicketToSupermarket}
-                onChange={(e) => setPettyCashTicketToSupermarket(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-amber-50/60 border border-amber-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-amber-500 tabular-nums"
-              />
-            </div>
+            <>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1 flex items-center gap-1">
+                  <span>Petty Cash</span>
+                  <span className="text-[10px] font-bold text-amber-700 inline-flex items-center gap-0.5 normal-case">
+                    (Ticket Counter <ArrowRight className="w-2.5 h-2.5" /> Supermarket)
+                  </span>
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min="0"
+                  placeholder="0.00"
+                  value={pettyCashTicketToSupermarket}
+                  onChange={(e) => setPettyCashTicketToSupermarket(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-amber-50/60 border border-amber-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-amber-500 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-emerald-700">
+                    Prev / Opening Carry Fwd
+                  </label>
+                  {hasManualOpeningCarryForward ? (
+                    <button
+                      type="button"
+                      onClick={() => setOpeningCarryForwardInput('')}
+                      className="text-[10px] font-bold text-emerald-700 hover:underline"
+                    >
+                      Auto ({fmt(autoPreviousSmCarryForward)})
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-medium text-slate-400">Auto</span>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  placeholder={`Auto: ${fmt(autoPreviousSmCarryForward)}`}
+                  value={openingCarryForwardInput}
+                  onChange={(e) => setOpeningCarryForwardInput(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-emerald-50/60 border border-emerald-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
+                />
+              </div>
+            </>
           )}
         </div>
 
         {/* Live Totals Strip */}
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 text-xs">
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-slate-500">Total Sale</div>
-            <div className="font-bold text-slate-900 tabular-nums">AED {fmt(liveTotals.grossTotal)}</div>
-          </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-slate-500">Cash + Card</div>
-            <div className="font-semibold text-slate-700 tabular-nums">
-              {fmt(liveTotals.cashSale)} + {fmt(liveTotals.cardSale)}
+        {showSupermarketFields ? (
+          <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">
+                Total Sale (Cash + Card)
+              </div>
+              <div className="font-bold text-slate-900 tabular-nums">
+                AED {fmt(liveTotals.grossTotal)}
+              </div>
+              <div className="text-[10px] text-slate-500 tabular-nums">
+                {fmt(liveTotals.cashSale)} + {fmt(liveTotals.cardSale)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">
+                Cash + Petty Cash
+              </div>
+              <div className="font-bold text-amber-800 tabular-nums">
+                AED {fmt(liveSmCashPlusPetty)}
+              </div>
+              <div className="text-[10px] text-slate-500 tabular-nums">
+                {fmt(liveTotals.cashSale)} + {fmt(liveTotals.pettyCashTicketToSupermarket)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">
+                Less: Entry Fee &amp; Guide
+              </div>
+              <div className="font-bold text-rose-700 tabular-nums">
+                - {fmt(liveSmDeductions)}
+              </div>
+              <div className="text-[10px] text-slate-500 tabular-nums">
+                Fee {fmt(liveTotals.entryFee)} + Guide {fmt(liveTotals.guideCommission)}
+                {liveTotals.emergencyFund > 0 ? ` + Emg ${fmt(liveTotals.emergencyFund)}` : ''}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">
+                Day Cash Balance in Hand
+              </div>
+              <div className="font-bold text-slate-900 tabular-nums">
+                AED {fmt(liveTotals.cashHandoverTotal)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">
+                Prev Carry Forward ({hasManualOpeningCarryForward ? 'Manual' : 'Auto'})
+              </div>
+              <div className="font-semibold text-slate-700 tabular-nums">
+                AED {fmt(previousSmCarryForward)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-emerald-800">
+                Next Carry Forward Balance
+              </div>
+              <div className="font-bold text-emerald-700 tabular-nums">
+                AED {fmt(liveSmClosingCarryForward)}
+              </div>
             </div>
           </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-slate-500">Entry Fee</div>
-            <div className="font-bold text-emerald-700 tabular-nums">
-              {showSupermarketFields ? `AED ${fmt(liveTotals.entryFee)}` : 'N/A'}
+        ) : (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">Total Sale</div>
+              <div className="font-bold text-slate-900 tabular-nums">AED {fmt(liveTotals.grossTotal)}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">Cash + Card</div>
+              <div className="font-semibold text-slate-700 tabular-nums">
+                {fmt(liveTotals.cashSale)} + {fmt(liveTotals.cardSale)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">Less: Guide</div>
+              <div className="font-bold text-rose-700 tabular-nums">- {fmt(liveTotals.guideCommission)}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">
+                Less: Staff {showStaffCommission ? `(${liveTotals.staffCommissionRate}%)` : '(N/A)'}
+              </div>
+              <div className="font-bold text-rose-700 tabular-nums">
+                {showStaffCommission ? `- ${fmt(liveTotals.staffCommission)}` : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">Net Counter Sales</div>
+              <div className="font-bold text-emerald-700 tabular-nums">AED {fmt(liveTotals.netCounterSales)}</div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">Cash Handover</div>
+              <div className="font-bold text-slate-900 tabular-nums">AED {fmt(liveTotals.cashHandoverTotal)}</div>
             </div>
           </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-slate-500">Less: Guide</div>
-            <div className="font-bold text-rose-700 tabular-nums">- {fmt(liveTotals.guideCommission)}</div>
-          </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-slate-500">
-              Less: Staff {showStaffCommission ? `(${liveTotals.staffCommissionRate}%)` : '(N/A)'}
-            </div>
-            <div className="font-bold text-rose-700 tabular-nums">
-              {showStaffCommission ? `- ${fmt(liveTotals.staffCommission)}` : '—'}
-            </div>
-          </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-slate-500">Net Counter Sales</div>
-            <div className="font-bold text-emerald-700 tabular-nums">AED {fmt(liveTotals.netCounterSales)}</div>
-          </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-slate-500">Cash Handover</div>
-            <div className="font-bold text-slate-900 tabular-nums">AED {fmt(liveTotals.cashHandoverTotal)}</div>
-          </div>
-        </div>
+        )}
 
         {/* Notes + Optional Cashbook Transfer + Submit */}
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
@@ -817,8 +971,11 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           <div className="mt-1 text-base font-bold text-amber-700 tabular-nums">AED {fmt(summary.emergencyFund)}</div>
         </div>
         <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Cash Handover</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">Cash Handover / SM Carry Fwd</div>
           <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">AED {fmt(summary.cashHandoverTotal)}</div>
+          <div className="text-[10px] font-semibold text-emerald-700 tabular-nums">
+            SM Carry Fwd: AED {fmt(latestFilteredSmCarryForward)}
+          </div>
         </div>
       </div>
 
@@ -943,7 +1100,8 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Emergency</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Petty (TC→SM)</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Net Sales</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Handover</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Cash in Hand</th>
+                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">SM Carry Fwd</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-left">Notes</th>
                 <th className="border-b border-slate-200 px-2.5 py-2.5 text-center w-20">Action</th>
               </tr>
@@ -951,13 +1109,15 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
             <tbody key={sortOrder} className="divide-y divide-slate-100">
               {filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={14} className="py-10 text-center text-slate-400 text-xs">
+                  <td colSpan={15} className="py-10 text-center text-slate-400 text-xs">
                     No Counter Sales records found for the selected filters.
                   </td>
                 </tr>
               ) : (
                 filteredRecords.map((rec) => {
                   const recCounter = getRecordCounterKey(rec);
+                  const isSm = isSupermarketCounter(recCounter);
+                  const cf = isSm ? smCarryMap.get(rec.id) : undefined;
                   return (
                     <tr key={rec.id} className="hover:bg-slate-50/80">
                       <td className="px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap tabular-nums">
@@ -973,7 +1133,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                         {fmt(rec.cardSale ?? 0)}
                       </td>
                       <td className="px-2.5 py-2 text-right font-mono tabular-nums text-emerald-700">
-                        {isSupermarketCounter(recCounter) ? fmt(rec.entryFee ?? 0) : '—'}
+                        {isSm ? fmt(rec.entryFee ?? 0) : '—'}
                       </td>
                       <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
                         {fmt(rec.grossTotal)}
@@ -995,7 +1155,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                         {fmt(rec.emergencyFund)}
                       </td>
                       <td className="px-2.5 py-2 text-right font-mono text-slate-800 tabular-nums">
-                        {isSupermarketCounter(recCounter) || rec.pettyCashTicketToSupermarket > 0
+                        {isSm || rec.pettyCashTicketToSupermarket > 0
                           ? fmt(rec.pettyCashTicketToSupermarket)
                           : '—'}
                       </td>
@@ -1004,6 +1164,9 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                       </td>
                       <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
                         {fmt(rec.cashHandoverTotal)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                        {isSm && cf ? fmt(cf.closingCarryForward) : '—'}
                       </td>
                       <td className="px-2.5 py-2 text-slate-600 max-w-[160px] truncate" title={rec.notes}>
                         {rec.notes || '—'}
@@ -1066,6 +1229,9 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
                     {fmt(summary.cashHandoverTotal)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
+                    {fmt(latestFilteredSmCarryForward)}
                   </td>
                   <td colSpan={2} />
                 </tr>

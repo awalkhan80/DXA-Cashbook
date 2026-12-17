@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs';
 import { CounterKey, CounterSaleRecord } from '../types/accounting';
 import {
   COUNTER_DEFINITIONS,
+  computeSupermarketCarryForwardMap,
   getCounterLabel,
   getRecordCounterKey,
   isSupermarketCounter,
@@ -124,6 +125,8 @@ export async function createCounterSalesExcelWorkbook(
 
   const totals = summarizeCounterSales(sorted);
   const counterRows = buildCounterWiseBreakdown(sorted);
+  const smCarryMap = computeSupermarketCarryForwardMap(sorted);
+  const smRecords = sorted.filter((r) => getRecordCounterKey(r) === 'supermarket');
   const filterText = options?.filterSummary?.trim() || 'All Recorded Counter Sales';
   const exportedOn = formatExcelDate(new Date().toISOString().split('T')[0]);
 
@@ -383,6 +386,94 @@ export async function createCounterSalesExcelWorkbook(
     }
   });
 
+  // Supermarket Step-by-Step Cash & Carry Forward Section (Row 20+)
+  if (smRecords.length > 0) {
+    const smTitleRowNum = endRow + 3; // row 20
+    wsSummary.getRow(endRow + 2).height = 10;
+    wsSummary.mergeCells(`A${smTitleRowNum}:L${smTitleRowNum}`);
+    const smBanner = wsSummary.getCell(`A${smTitleRowNum}`);
+    smBanner.value =
+      'SUPERMARKET CASH FLOW & CARRY FORWARD REGISTER (Cash+Card → Cash+Petty → Less Entry Fee & Guide → Balance in Hand)';
+    smBanner.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+    smBanner.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF047857' } };
+    smBanner.alignment = { vertical: 'middle', horizontal: 'center' };
+    wsSummary.getRow(smTitleRowNum).height = 22;
+
+    const smHdrRowNum = smTitleRowNum + 1;
+    const smHeaders = [
+      'Date',
+      'Cash Sale',
+      'Card Sale',
+      'Total Sale (Cash+Card)',
+      'Petty Cash (TC→SM)',
+      'Cash + Petty Cash',
+      'Less: Entry Fee',
+      'Less: Guide Comm.',
+      'Less: Emergency Fund',
+      'Day Cash Balance in Hand',
+      'Prev Carry Forward',
+      'Carry Forward Balance',
+    ];
+    const smHdrRow = wsSummary.getRow(smHdrRowNum);
+    smHdrRow.height = 26;
+    smHeaders.forEach((h, idx) => {
+      const col = idx + 1;
+      const cell = smHdrRow.getCell(col);
+      cell.value = h;
+      cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF0F172A' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      cell.alignment = { vertical: 'middle', horizontal: col === 1 ? 'center' : 'right', wrapText: true };
+      cell.border = { top: thinBorder, bottom: medBorder, left: thinBorder, right: thinBorder };
+    });
+
+    const smStart = smHdrRowNum + 1;
+    smRecords.forEach((rec, i) => {
+      const r = wsSummary.getRow(smStart + i);
+      r.height = 20;
+      const cf = smCarryMap.get(rec.id);
+      const zebra = i % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
+      const rowVals: (string | number)[] = [
+        formatExcelDate(rec.date),
+        round2(rec.cashSale ?? 0),
+        round2(rec.cardSale ?? 0),
+        round2(rec.grossTotal),
+        round2(rec.pettyCashTicketToSupermarket),
+        cf?.cashPlusPettyCash ?? round2((rec.cashSale ?? 0) + rec.pettyCashTicketToSupermarket),
+        round2(rec.entryFee ?? 0),
+        round2(rec.guideCommission),
+        round2(rec.emergencyFund),
+        cf?.dayCashBalanceInHand ?? round2(rec.cashHandoverTotal),
+        cf?.previousCarryForward ?? 0,
+        cf?.closingCarryForward ?? round2(rec.cashHandoverTotal),
+      ];
+
+      rowVals.forEach((val, idx) => {
+        const col = idx + 1;
+        const c = r.getCell(col);
+        c.value = val;
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+        c.border = { top: thinBorder, bottom: thinBorder, left: thinBorder, right: thinBorder };
+        if (col === 1) {
+          c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+          c.alignment = { vertical: 'middle', horizontal: 'center' };
+        } else {
+          c.numFmt = currencyFmt;
+          const isDeduction = col >= 7 && col <= 9;
+          const isHighlight = col === 6 || col === 10 || col === 12;
+          c.font = {
+            name: 'Calibri',
+            size: 10,
+            bold: isHighlight,
+            color: {
+              argb: isDeduction ? 'FFB91C1C' : col === 12 ? 'FF047857' : 'FF0F172A',
+            },
+          };
+          c.alignment = { vertical: 'middle', horizontal: 'right' };
+        }
+      });
+    });
+  }
+
   // =========================================================================
   // SHEET 2: DATE-WISE ALL COUNTERS MATRIX (Side-by-Side Comparison)
   // =========================================================================
@@ -639,21 +730,23 @@ export async function createCounterSalesExcelWorkbook(
   wsLog.columns = [
     { width: 13 }, // A: Date
     { width: 16 }, // B: Counter
-    { width: 16 }, // C: Staff Comm Rule
+    { width: 14 }, // C: Staff Comm %
     { width: 14 }, // D: Cash Sale
     { width: 14 }, // E: Card Sale
     { width: 14 }, // F: Entry Fee (SM)
-    { width: 15 }, // G: Total Sale
+    { width: 15 }, // G: Total Sale (Cash+Card)
     { width: 14 }, // H: Guide Comm
     { width: 14 }, // I: Staff Comm
-    { width: 15 }, // J: Emergency Fund
-    { width: 16 }, // K: Petty Cash
-    { width: 15 }, // L: Net Sales
-    { width: 15 }, // M: Handover
-    { width: 28 }, // N: Notes
+    { width: 14 }, // J: Emergency Fund
+    { width: 15 }, // K: Petty Cash
+    { width: 16 }, // L: Cash + Petty (SM)
+    { width: 15 }, // M: Net Sales
+    { width: 16 }, // N: Cash in Hand / Handover
+    { width: 17 }, // O: Carry Forward (SM)
+    { width: 26 }, // P: Notes
   ];
 
-  wsLog.mergeCells('A1:N1');
+  wsLog.mergeCells('A1:P1');
   const lTitle = wsLog.getCell('A1');
   lTitle.value = 'COUNTER SALES — DETAILED ENTRY LOG (AED)';
   lTitle.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -661,7 +754,7 @@ export async function createCounterSalesExcelWorkbook(
   lTitle.alignment = { vertical: 'middle', horizontal: 'center' };
   wsLog.getRow(1).height = 28;
 
-  wsLog.mergeCells('A2:N2');
+  wsLog.mergeCells('A2:P2');
   const lSub = wsLog.getCell('A2');
   lSub.value = `All Filtered Counter Transactions   |   Records: ${sorted.length}   |   Scope: ${filterText}`;
   lSub.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FFE2E8F0' } };
@@ -678,18 +771,20 @@ export async function createCounterSalesExcelWorkbook(
     'Cash Sale',
     'Card Sale',
     'Entry Fee (SM)',
-    'Total Sale',
+    'Total Sale (Cash+Card)',
     'Less: Guide Comm.',
     'Less: Staff Comm.',
     'Less: Emergency Fund',
     'Petty Cash (TC→SM)',
+    'Cash + Petty (SM)',
     'Net Counter Sales',
-    'Cash Handover',
+    'Cash in Hand / Handover',
+    'SM Carry Forward',
     'Notes',
   ];
 
   const lHdrRow = wsLog.getRow(4);
-  lHdrRow.height = 25;
+  lHdrRow.height = 26;
   logHeaders.forEach((h, idx) => {
     const col = idx + 1;
     const cell = lHdrRow.getCell(col);
@@ -698,7 +793,7 @@ export async function createCounterSalesExcelWorkbook(
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: col === 1 || col === 3 ? 'center' : col === 2 || col === 14 ? 'left' : 'right',
+      horizontal: col === 1 || col === 3 ? 'center' : col === 2 || col === 16 ? 'left' : 'right',
       wrapText: true,
     };
     cell.border = { top: thinBorder, bottom: medBorder, left: thinBorder, right: thinBorder };
@@ -706,7 +801,7 @@ export async function createCounterSalesExcelWorkbook(
 
   wsLog.autoFilter = {
     from: { row: 4, column: 1 },
-    to: { row: Math.max(4, 4 + sorted.length), column: 14 },
+    to: { row: Math.max(4, 4 + sorted.length), column: 16 },
   };
 
   const lStart = 5;
@@ -714,6 +809,8 @@ export async function createCounterSalesExcelWorkbook(
     const r = wsLog.getRow(lStart + idx);
     r.height = 20;
     const cKey = getRecordCounterKey(rec);
+    const isSm = isSupermarketCounter(cKey);
+    const cf = isSm ? smCarryMap.get(rec.id) : undefined;
     const zebra = idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
 
     const rowVals: (string | number)[] = [
@@ -722,14 +819,16 @@ export async function createCounterSalesExcelWorkbook(
       rec.staffCommissionRate > 0 ? `${round2(rec.staffCommissionRate)}%` : '0%',
       round2(rec.cashSale ?? 0),
       round2(rec.cardSale ?? 0),
-      isSupermarketCounter(cKey) ? round2(rec.entryFee ?? 0) : 0,
+      isSm ? round2(rec.entryFee ?? 0) : 0,
       round2(rec.grossTotal),
       round2(rec.guideCommission),
       round2(rec.staffCommission),
       round2(rec.emergencyFund),
       round2(rec.pettyCashTicketToSupermarket),
+      isSm ? (cf?.cashPlusPettyCash ?? round2((rec.cashSale ?? 0) + rec.pettyCashTicketToSupermarket)) : 0,
       round2(rec.netCounterSales),
       round2(rec.cashHandoverTotal),
+      isSm ? (cf?.closingCarryForward ?? round2(rec.cashHandoverTotal)) : 0,
       rec.notes || '',
     ];
 
@@ -745,7 +844,7 @@ export async function createCounterSalesExcelWorkbook(
       } else if (col === 2) {
         cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
-      } else if (col === 14) {
+      } else if (col === 16) {
         cell.font = { name: 'Calibri', size: 9, color: { argb: 'FF475569' } };
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
       } else {
@@ -753,12 +852,12 @@ export async function createCounterSalesExcelWorkbook(
         cell.font = {
           name: 'Calibri',
           size: 10,
-          bold: col === 7 || col === 12 || col === 13,
+          bold: col === 7 || col === 13 || col === 14 || col === 15,
           color: {
             argb:
               col === 8 || col === 9
                 ? 'FFB91C1C'
-                : col === 12
+                : col === 13 || col === 15
                   ? 'FF047857'
                   : 'FF0F172A',
           },
@@ -772,7 +871,15 @@ export async function createCounterSalesExcelWorkbook(
     const lEnd = lStart + sorted.length - 1;
     const lTot = wsLog.getRow(lEnd + 1);
     lTot.height = 24;
-    const logCols = ['D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M'];
+    const logCols = ['D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
+    const totalCashPlusPettySm = smRecords.reduce(
+      (sum, r) => sum + (smCarryMap.get(r.id)?.cashPlusPettyCash ?? 0),
+      0
+    );
+    const finalCarryForward =
+      smRecords.length > 0
+        ? (smCarryMap.get(smRecords[smRecords.length - 1].id)?.closingCarryForward ?? 0)
+        : 0;
     const logResults = [
       totals.cashSale,
       totals.cardSale,
@@ -782,18 +889,19 @@ export async function createCounterSalesExcelWorkbook(
       totals.staffCommission,
       totals.emergencyFund,
       totals.pettyCashTicketToSupermarket,
+      round2(totalCashPlusPettySm),
       totals.netCounterSales,
       totals.cashHandoverTotal,
     ];
 
-    for (let col = 1; col <= 14; col++) {
+    for (let col = 1; col <= 16; col++) {
       const cell = lTot.getCell(col);
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
       cell.font = {
         name: 'Calibri',
         size: 10,
         bold: true,
-        color: { argb: col === 7 || col === 12 ? 'FF6EE7B7' : 'FFFFFFFF' },
+        color: { argb: col === 7 || col === 13 || col === 15 ? 'FF6EE7B7' : 'FFFFFFFF' },
       };
       cell.border = { top: medBorder, bottom: doubleBottom, left: thinBorder, right: thinBorder };
 
@@ -803,8 +911,12 @@ export async function createCounterSalesExcelWorkbook(
       } else if (col === 2) {
         cell.value = `${sorted.length} record(s)`;
         cell.alignment = { vertical: 'middle', horizontal: 'left' };
-      } else if (col === 3 || col === 14) {
+      } else if (col === 3 || col === 16) {
         cell.value = '';
+      } else if (col === 15) {
+        cell.value = finalCarryForward;
+        cell.numFmt = currencyFmt;
+        cell.alignment = { vertical: 'middle', horizontal: 'right' };
       } else {
         const idx = col - 4;
         cell.value = {

@@ -1355,10 +1355,17 @@ export function subscribeToUserCounterSales(
             emergencyFund: Number(data.emergencyFund) || 0,
             pettyCashTicketToSupermarket: Number(data.pettyCashTicketToSupermarket) || 0,
           });
+          const hasManualOpening =
+            rawCounter === 'supermarket' &&
+            typeof data.openingCarryForward === 'number' &&
+            Number.isFinite(data.openingCarryForward);
           return {
             id: sanitizeFirestoreId(String(data.id || d.id), 'cs'),
             date: sanitizeDateStr(data.date),
             ...single,
+            ...(hasManualOpening
+              ? { openingCarryForward: clampNumber(data.openingCarryForward, -100000000, 100000000, 0) }
+              : {}),
             notes: String(data.notes || '').trim().slice(0, 300),
           };
         }
@@ -1443,6 +1450,17 @@ export async function saveCounterSaleToFirestore(
         notes: String(record.notes || '').trim().slice(0, 300),
       };
 
+  const hasManualOpening =
+    safeRecord.counter === 'supermarket' &&
+    typeof record.openingCarryForward === 'number' &&
+    Number.isFinite(record.openingCarryForward);
+  const safeOpeningCarryForward = hasManualOpening
+    ? clampNumber(record.openingCarryForward, -100000000, 100000000, 0)
+    : undefined;
+  if (safeOpeningCarryForward !== undefined) {
+    safeRecord.openingCarryForward = safeOpeningCarryForward;
+  }
+
   const singleFields = safeRecord.counter
     ? {
         counter: safeRecord.counter,
@@ -1455,9 +1473,16 @@ export async function saveCounterSaleToFirestore(
   try {
     const snap = await getDoc(docRef);
     if (snap.exists()) {
+      const openingPatch =
+        safeOpeningCarryForward !== undefined
+          ? { openingCarryForward: safeOpeningCarryForward }
+          : 'openingCarryForward' in (snap.data() || {})
+            ? { openingCarryForward: deleteField() }
+            : {};
       await updateDoc(docRef, {
         date: safeRecord.date,
         ...singleFields,
+        ...openingPatch,
         supermarket: safeRecord.supermarket,
         photo: safeRecord.photo,
         cafe: safeRecord.cafe,
@@ -1483,6 +1508,9 @@ export async function saveCounterSaleToFirestore(
         ownerId: uid,
         date: safeRecord.date,
         ...singleFields,
+        ...(safeOpeningCarryForward !== undefined
+          ? { openingCarryForward: safeOpeningCarryForward }
+          : {}),
         supermarket: safeRecord.supermarket,
         photo: safeRecord.photo,
         cafe: safeRecord.cafe,

@@ -22,7 +22,9 @@ import {
   buildCounterSalesCsv,
   computeCounterSaleTotals,
   computeSingleCounterEntry,
+  computeSupermarketCarryForwardMap,
   filterCounterSales,
+  hasStaffCommission,
   summarizeCounterSales,
 } from '../src/utils/counterSales';
 import {
@@ -559,23 +561,74 @@ test('Counter Sales computes counters, staff commission rules, emergency fund, p
   assert.ok(csv.includes('TOTAL'));
 });
 
-test('Per-counter Entry Fee and Petty Cash apply ONLY to Supermarket, Cafe has 0% staff comm, and 5 counters are fixed 50%', () => {
-  const sm = computeSingleCounterEntry({
+test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry Forward, and 5% Staff Comm is Photo-only', () => {
+  const sm1 = computeSingleCounterEntry({
     counter: 'supermarket',
     cashSale: 1000,
     cardSale: 500,
     entryFee: 300,
     guideCommission: 100,
+    staffCommissionRate: 5, // ignored & removed from Supermarket!
     emergencyFund: 50,
     pettyCashTicketToSupermarket: 200,
   });
-  assert.equal(sm.entryFee, 300);
-  assert.equal(sm.grossTotal, 1800);
-  assert.equal(sm.staffCommissionRate, 5);
-  assert.equal(sm.staffCommission, 90);
-  assert.equal(sm.pettyCashTicketToSupermarket, 200);
-  assert.equal(sm.netCounterSales, 1560);
-  assert.equal(sm.cashHandoverTotal, 1260);
+  assert.equal(sm1.entryFee, 300);
+  assert.equal(sm1.grossTotal, 1500); // Cash (1000) + Card (500)
+  assert.equal(sm1.staffCommissionRate, 0);
+  assert.equal(sm1.staffCommission, 0);
+  assert.equal(hasStaffCommission('supermarket'), false);
+  assert.equal(sm1.pettyCashTicketToSupermarket, 200);
+  // Day Cash Balance in Hand = (1000 + 200) - 300 - 100 - 50 = 750
+  assert.equal(sm1.cashHandoverTotal, 750);
+  assert.equal(sm1.netCounterSales, 1050);
+
+  const sm2 = computeSingleCounterEntry({
+    counter: 'supermarket',
+    cashSale: 400,
+    cardSale: 200,
+    entryFee: 150,
+    guideCommission: 50,
+    emergencyFund: 0,
+    pettyCashTicketToSupermarket: 100,
+  });
+  // Day 2 Cash Balance in Hand = (400 + 100) - 150 - 50 = 300
+  assert.equal(sm2.cashHandoverTotal, 300);
+
+  const carryMap = computeSupermarketCarryForwardMap([
+    { id: 'cs_sm_2', date: '2026-12-16', ...sm2, notes: 'Day 2' },
+    { id: 'cs_sm_1', date: '2026-12-15', ...sm1, notes: 'Day 1' },
+  ]);
+  assert.equal(carryMap.get('cs_sm_1')?.cashPlusPettyCash, 1200);
+  assert.equal(carryMap.get('cs_sm_1')?.previousCarryForward, 0);
+  assert.equal(carryMap.get('cs_sm_1')?.dayCashBalanceInHand, 750);
+  assert.equal(carryMap.get('cs_sm_1')?.closingCarryForward, 750);
+
+  assert.equal(carryMap.get('cs_sm_2')?.cashPlusPettyCash, 500);
+  assert.equal(carryMap.get('cs_sm_2')?.previousCarryForward, 750);
+  assert.equal(carryMap.get('cs_sm_2')?.dayCashBalanceInHand, 300);
+  assert.equal(carryMap.get('cs_sm_2')?.closingCarryForward, 1050);
+
+  const manualCarryMap = computeSupermarketCarryForwardMap([
+    { id: 'cs_sm_1', date: '2026-12-15', ...sm1, openingCarryForward: 500, notes: 'Opening 500' },
+    { id: 'cs_sm_2', date: '2026-12-16', ...sm2, notes: 'Auto chained' },
+  ]);
+  assert.equal(manualCarryMap.get('cs_sm_1')?.previousCarryForward, 500);
+  assert.equal(manualCarryMap.get('cs_sm_1')?.closingCarryForward, 1250);
+  assert.equal(manualCarryMap.get('cs_sm_2')?.previousCarryForward, 1250);
+  assert.equal(manualCarryMap.get('cs_sm_2')?.closingCarryForward, 1550);
+
+  // Photo is the ONLY counter with 5% Staff Commission
+  const photo = computeSingleCounterEntry({
+    counter: 'photo',
+    cashSale: 600,
+    cardSale: 400,
+    guideCommission: 50,
+    emergencyFund: 0,
+  });
+  assert.equal(hasStaffCommission('photo'), true);
+  assert.equal(photo.staffCommissionRate, 5);
+  assert.equal(photo.staffCommission, 50); // 5% of 1000
+  assert.equal(photo.entryFee, 0);
 
   const cafe = computeSingleCounterEntry({
     counter: 'cafe',
@@ -583,7 +636,7 @@ test('Per-counter Entry Fee and Petty Cash apply ONLY to Supermarket, Cafe has 0
     cardSale: 200,
     entryFee: 100, // ignored
     guideCommission: 0,
-    staffCommissionRate: 15, // must be forced to 0% for Cafe!
+    staffCommissionRate: 15, // forced to 0% for Cafe
     emergencyFund: 0,
   });
   assert.equal(cafe.entryFee, 0);
@@ -598,7 +651,7 @@ test('Per-counter Entry Fee and Petty Cash apply ONLY to Supermarket, Cafe has 0
       cashSale: 300,
       cardSale: 100,
       guideCommission: 0,
-      staffCommissionRate: 5, // must stay strictly 50%!
+      staffCommissionRate: 5, // must stay strictly 50%
       emergencyFund: 0,
     });
     assert.equal(entry.staffCommissionRate, 50, `${fixedKey} should be fixed 50%`);
@@ -607,7 +660,7 @@ test('Per-counter Entry Fee and Petty Cash apply ONLY to Supermarket, Cafe has 0
   }
 });
 
-test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters breakdown', async () => {
+test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters breakdown & SM Carry Forward', async () => {
   const sm = computeSingleCounterEntry({
     counter: 'supermarket',
     cashSale: 1000,
@@ -632,7 +685,8 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
 
   const breakdown = buildCounterWiseBreakdown(recs);
   assert.equal(breakdown.length, 8);
-  assert.equal(breakdown.find((b) => b.key === 'supermarket')?.grossTotal, 1800);
+  assert.equal(breakdown.find((b) => b.key === 'supermarket')?.grossTotal, 1500);
+  assert.equal(breakdown.find((b) => b.key === 'supermarket')?.staffCommission, 0);
   assert.equal(breakdown.find((b) => b.key === 'sandArt')?.staffCommission, 200);
 
   const wb = await createCounterSalesExcelWorkbook(recs, { filterSummary: 'Dec 2026' });
@@ -645,6 +699,10 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
   assert.equal(summarySheet.getCell('A10').value, 'Supermarket');
   assert.equal(summarySheet.getCell('A17').value, 'Sand Art');
   assert.equal(summarySheet.getCell('A18').value, 'GRAND TOTAL');
+  assert.ok(String(summarySheet.getCell('A20').value).includes('CARRY FORWARD'));
+  assert.equal(summarySheet.getCell('F22').value, 1200); // Cash + Petty Cash
+  assert.equal(summarySheet.getCell('J22').value, 750); // Day Cash Balance in Hand
+  assert.equal(summarySheet.getCell('L22').value, 750); // Carry Forward Balance
 
   const buf = await wb.xlsx.writeBuffer();
   assert.ok(buf.byteLength > 4000);

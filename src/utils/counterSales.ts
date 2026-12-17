@@ -10,7 +10,7 @@ export interface CounterDefinition {
 }
 
 export const COUNTER_DEFINITIONS: CounterDefinition[] = [
-  { key: 'supermarket', label: 'Supermarket', defaultStaffCommissionRate: 5, staffCommissionMode: 'editable' },
+  { key: 'supermarket', label: 'Supermarket', defaultStaffCommissionRate: 0, staffCommissionMode: 'none' },
   { key: 'photo', label: 'Photo', defaultStaffCommissionRate: 5, staffCommissionMode: 'editable' },
   { key: 'cafe', label: 'Cafe', defaultStaffCommissionRate: 0, staffCommissionMode: 'none' },
   { key: 'juice', label: 'Juice', defaultStaffCommissionRate: 50, staffCommissionMode: 'fixed' },
@@ -67,7 +67,12 @@ export function round2(n: number): number {
 /**
  * Computes totals for a single counter entry.
  * Rules:
- * - Supermarket & Photo: default 5% Staff Commission (editable).
+ * - Supermarket:
+ *   - Total Sale = Cash Sale + Card Sale (no Staff Commission; 5% removed from Supermarket)
+ *   - Cash + Petty Cash = Cash Sale + Petty Cash (TC -> SM)
+ *   - Cash Balance in Hand = (Cash Sale + Petty Cash) - Entry Fee - Guide Commission - Emergency Fund
+ *   - Carries forward chronologically across Supermarket entries
+ * - Photo: 5% Staff Commission (editable).
  * - Cafe: NO Staff Commission (0%).
  * - Juice, Pop Corn, Necklace, Sand Art, Ice Cream: FIXED 50% Staff Commission.
  * - Entry Fee & Ticket Counter -> Supermarket Petty Cash: ONLY Supermarket.
@@ -115,12 +120,17 @@ export function computeSingleCounterEntry(input: {
     : 0;
 
   const staffCommissionRate = getEffectiveStaffCommissionRate(counter, input.staffCommissionRate);
-  const grossTotal = round2(cashSale + cardSale + entryFee);
+  // Sales Total = Cash Sale + Card Sale
+  const grossTotal = round2(cashSale + cardSale);
   const staffCommission = round2((grossTotal * staffCommissionRate) / 100);
-  const netCounterSales = round2(grossTotal - guideCommission - staffCommission - emergencyFund);
-  const cashHandoverTotal = round2(
-    cashSale + entryFee - guideCommission - staffCommission - emergencyFund + pettyCashTicketToSupermarket
-  );
+  // Supermarket Cash Balance in Hand = (Cash Sale + Petty Cash) - Entry Fee - Guide Commission - Emergency Fund
+  // Other counters: Cash Sale - Guide Commission - Staff Commission - Emergency Fund
+  const cashHandoverTotal = allowEntryFee
+    ? round2(cashSale + pettyCashTicketToSupermarket - entryFee - guideCommission - emergencyFund)
+    : round2(cashSale - guideCommission - staffCommission - emergencyFund);
+  const netCounterSales = allowEntryFee
+    ? round2(grossTotal - entryFee - guideCommission - emergencyFund)
+    : round2(grossTotal - guideCommission - staffCommission - emergencyFund);
 
   return {
     counter,
@@ -144,6 +154,55 @@ export function computeSingleCounterEntry(input: {
     netCounterSales,
     cashHandoverTotal,
   };
+}
+
+export interface SupermarketCarryForwardEntry {
+  previousCarryForward: number;
+  cashPlusPettyCash: number;
+  totalDeductions: number;
+  dayCashBalanceInHand: number;
+  closingCarryForward: number;
+}
+
+/**
+ * Computes running chronological Carry Forward Cash Balance for all Supermarket entries.
+ */
+export function computeSupermarketCarryForwardMap(
+  records: CounterSaleRecord[]
+): Map<string, SupermarketCarryForwardEntry> {
+  const smRecords = records
+    .filter((r) => getRecordCounterKey(r) === 'supermarket')
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || a.id.localeCompare(b.id));
+
+  const map = new Map<string, SupermarketCarryForwardEntry>();
+  let running = 0;
+
+  for (const r of smRecords) {
+    const cashPlusPettyCash = round2(
+      (Number(r.cashSale) || 0) + (Number(r.pettyCashTicketToSupermarket) || 0)
+    );
+    const totalDeductions = round2(
+      (Number(r.entryFee) || 0) + (Number(r.guideCommission) || 0) + (Number(r.emergencyFund) || 0)
+    );
+    const dayCashBalanceInHand = round2(cashPlusPettyCash - totalDeductions);
+    const hasManualOpening =
+      typeof r.openingCarryForward === 'number' && Number.isFinite(r.openingCarryForward);
+    const previousCarryForward = hasManualOpening
+      ? round2(r.openingCarryForward!)
+      : round2(running);
+    const closingCarryForward = round2(previousCarryForward + dayCashBalanceInHand);
+    running = closingCarryForward;
+
+    map.set(r.id, {
+      previousCarryForward,
+      cashPlusPettyCash,
+      totalDeductions,
+      dayCashBalanceInHand,
+      closingCarryForward,
+    });
+  }
+
+  return map;
 }
 
 export function computeCounterSaleTotals(input: {

@@ -383,6 +383,7 @@
         "staffCommission": { "type": "number", "description": "Calculated 5% staff sales commission in AED." },
         "emergencyFund": { "type": "number", "description": "Emergency funds saving in AED." },
         "pettyCashTicketToSupermarket": { "type": "number", "description": "Petty cash transferred from Ticket Counter to Supermarket Counter only." },
+        "openingCarryForward": { "type": "number", "description": "Optional manual opening or previous carry forward balance in AED for Supermarket." },
         "netCounterSales": { "type": "number", "description": "Gross sales minus guide commission, staff commission, and emergency fund." },
         "cashHandoverTotal": { "type": "number", "description": "Net counter sales plus Ticket Counter to Supermarket petty cash." },
         "notes": {

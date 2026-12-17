@@ -317,6 +317,7 @@ service cloud.firestore {
           'staffCommission',
           'emergencyFund',
           'pettyCashTicketToSupermarket',
+          'openingCarryForward',
           'netCounterSales',
           'cashHandoverTotal',
           'notes',
@@ -347,6 +348,7 @@ service cloud.firestore {
         && data.staffCommission is number && data.staffCommission >= 0 && data.staffCommission <= 10000000
         && data.emergencyFund is number && data.emergencyFund >= 0 && data.emergencyFund <= 10000000
         && data.pettyCashTicketToSupermarket is number && data.pettyCashTicketToSupermarket >= 0 && data.pettyCashTicketToSupermarket <= 10000000
+        && (!('openingCarryForward' in data) || (data.openingCarryForward is number && data.openingCarryForward >= -100000000 && data.openingCarryForward <= 100000000))
         && data.netCounterSales is number && data.netCounterSales >= -100000000 && data.netCounterSales <= 100000000
         && data.cashHandoverTotal is number && data.cashHandoverTotal >= -100000000 && data.cashHandoverTotal <= 100000000
         && data.notes is string && data.notes.size() <= 300
@@ -618,6 +620,7 @@ service cloud.firestore {
             'staffCommission',
             'emergencyFund',
             'pettyCashTicketToSupermarket',
+            'openingCarryForward',
             'netCounterSales',
             'cashHandoverTotal',
             'notes',

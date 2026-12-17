@@ -142,6 +142,7 @@ export interface CounterSaleRecord {
   staffCommission: number;
   emergencyFund: number;
   pettyCashTicketToSupermarket: number; // Strictly Ticket Counter -> Supermarket Counter
+  openingCarryForward?: number; // Optional manual opening/previous carry forward for Supermarket
   netCounterSales: number;
   cashHandoverTotal: number;
   notes: string;
