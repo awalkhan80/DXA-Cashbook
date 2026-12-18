@@ -7,6 +7,7 @@ import {
   STAFF_COMMISSION_PERCENT_PRESETS,
   StaffCommissionInputMode,
   buildCounterSalesCsv,
+  buildCounterSalesSummaryCsv,
   computeSingleCounterEntry,
   computeSupermarketCarryForwardMap,
   deductGuideBeforeStaffCommission,
@@ -15,12 +16,14 @@ import {
   getCounterDefinition,
   getCounterLabel,
   getRecordCounterKey,
+  getRecordTotalDeductions,
   hasStaffCommission,
   isSupermarketCounter,
   round2,
   summarizeCounterSales,
 } from '../utils/counterSales';
 import {
+  CounterSalesReportScope,
   buildCounterWiseBreakdown,
   exportCounterSalesToExcel,
 } from '../utils/counterSalesExcelExport';
@@ -36,11 +39,13 @@ import {
   Edit3,
   FileSpreadsheet,
   Filter,
+  LayoutList,
   Loader2,
   RotateCcw,
   Save,
   Search,
   Store,
+  Table2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -96,7 +101,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Filter state
+  // Filter & Report view state
   const [filterMonth, setFilterMonth] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -104,6 +109,16 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   const [filterMode, setFilterMode] = useState<CounterSaleFilterMode>('all');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
   const [search, setSearch] = useState('');
+  const [reportViewMode, setReportViewMode] = useState<CounterSalesReportScope>('both');
+
+  // Dedicated Export Modal state (Date-wise, Search, Counter-wise, Summary vs Detail)
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportMonth, setExportMonth] = useState('');
+  const [exportDateFrom, setExportDateFrom] = useState('');
+  const [exportDateTo, setExportDateTo] = useState('');
+  const [exportCounters, setExportCounters] = useState<CounterKey[]>([]); // empty = all
+  const [exportSearch, setExportSearch] = useState('');
+  const [exportScope, setExportScope] = useState<CounterSalesReportScope>('both');
 
   const showSupermarketFields = isSupermarketCounter(counter);
   const showStaffCommission = hasStaffCommission(counter);
@@ -428,34 +443,104 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     }
   };
 
-  const handleExportCsv = () => {
-    const csv = buildCounterSalesCsv(filteredRecords);
+  const exportFilteredRecords = useMemo(
+    () =>
+      filterCounterSales(records, {
+        month: exportMonth,
+        dateFrom: exportDateFrom,
+        dateTo: exportDateTo,
+        selectedCounters: exportCounters,
+        search: exportSearch,
+        sortOrder: 'asc',
+      }),
+    [records, exportMonth, exportDateFrom, exportDateTo, exportCounters, exportSearch]
+  );
+
+  const exportPreviewSummary = useMemo(
+    () => summarizeCounterSales(exportFilteredRecords),
+    [exportFilteredRecords]
+  );
+
+  const openExportModal = (initialScope?: CounterSalesReportScope) => {
+    setExportMonth(filterMonth);
+    setExportDateFrom(dateFrom);
+    setExportDateTo(dateTo);
+    setExportCounters(selectedCounter === 'all' ? [] : [selectedCounter]);
+    setExportSearch(search);
+    setExportScope(initialScope || reportViewMode || 'both');
+    setIsExportModalOpen(true);
+  };
+
+  const toggleExportCounter = (key: CounterKey) => {
+    setExportCounters((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const buildExportSummaryLabel = () => {
+    const parts: string[] = [];
+    if (exportMonth) parts.push(`Month: ${exportMonth}`);
+    if (exportDateFrom || exportDateTo) {
+      parts.push(`Dates: ${exportDateFrom || '...'} to ${exportDateTo || '...'}`);
+    }
+    if (exportCounters.length > 0) {
+      parts.push(`Counters: ${exportCounters.map((c) => getCounterLabel(c)).join(', ')}`);
+    } else {
+      parts.push('Counters: All Counters');
+    }
+    if (exportSearch.trim()) parts.push(`Search: "${exportSearch.trim()}"`);
+    return parts.join(' | ');
+  };
+
+  const handleExportCsv = (targetRecords = exportFilteredRecords, scope = exportScope) => {
+    if (targetRecords.length === 0) return;
+    const csv =
+      scope === 'summary'
+        ? buildCounterSalesSummaryCsv(targetRecords)
+        : buildCounterSalesCsv(targetRecords);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `counter_sales_report_${filterMonth || dateFrom || todayStr}.csv`;
+    const prefix = scope === 'summary' ? 'counter_sales_summary' : 'counter_sales_detail';
+    a.download = `${prefix}_${exportMonth || exportDateFrom || todayStr}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const handleExportExcel = async () => {
-    if (filteredRecords.length === 0 || isExportingExcel) return;
+  const handleExportExcel = async (
+    targetRecords = exportFilteredRecords,
+    scope = exportScope,
+    customLabel?: string
+  ) => {
+    if (targetRecords.length === 0 || isExportingExcel) return;
     setIsExportingExcel(true);
     try {
-      const parts: string[] = [];
-      if (filterMonth) parts.push(`Month: ${filterMonth}`);
-      if (dateFrom || dateTo) parts.push(`Dates: ${dateFrom || '...'} to ${dateTo || '...'}`);
-      if (selectedCounter !== 'all') parts.push(`Counter: ${getCounterLabel(selectedCounter)}`);
-      if (filterMode !== 'all') parts.push(`Filter: ${filterMode.replace(/_/g, ' ')}`);
-      if (search.trim()) parts.push(`Search: "${search.trim()}"`);
-
-      await exportCounterSalesToExcel(filteredRecords, {
-        filterSummary: parts.length > 0 ? parts.join(' | ') : 'All Recorded Counter Sales',
+      const scopeSuffix =
+        scope === 'summary' ? 'Summary' : scope === 'detail' ? 'Detail' : 'Full';
+      await exportCounterSalesToExcel(targetRecords, {
+        filterSummary: customLabel ?? buildExportSummaryLabel(),
+        reportScope: scope,
+        fileSuffix: scopeSuffix,
       });
     } finally {
       setIsExportingExcel(false);
     }
+  };
+
+  const handleQuickExportExcel = async () => {
+    if (filteredRecords.length === 0 || isExportingExcel) return;
+    const parts: string[] = [];
+    if (filterMonth) parts.push(`Month: ${filterMonth}`);
+    if (dateFrom || dateTo) parts.push(`Dates: ${dateFrom || '...'} to ${dateTo || '...'}`);
+    if (selectedCounter !== 'all') parts.push(`Counter: ${getCounterLabel(selectedCounter)}`);
+    if (filterMode !== 'all') parts.push(`Filter: ${filterMode.replace(/_/g, ' ')}`);
+    if (search.trim()) parts.push(`Search: "${search.trim()}"`);
+    await handleExportExcel(
+      filteredRecords,
+      reportViewMode,
+      parts.length > 0 ? parts.join(' | ') : 'All Recorded Counter Sales'
+    );
   };
 
   const resetFilters = () => {
@@ -484,7 +569,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               Counter Sales &amp; Commissions
             </h2>
             <p className="text-xs text-slate-500">
-              Supermarket: Cash + Card sale, Cash + Petty Cash minus Entry Fee, Guide Commission &amp; Daily Wages = Cash Balance in Hand (Carry Forward). Sand Art, Necklace &amp; Juice deduct Guide Commission before Staff Commission %; Pop Corn &amp; Ice Cream default to 50% (customizable).
+              Report Flow: Cash Sale → Card Sale → Total Sale → Petty Cash → Less Commissions &amp; Deductions → Net Sale. Sand Art, Necklace &amp; Juice deduct Guide Commission before Staff Commission %.
             </p>
           </div>
         </div>
@@ -492,26 +577,27 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => void handleExportExcel()}
-            disabled={filteredRecords.length === 0 || isExportingExcel}
+            onClick={() => openExportModal()}
+            disabled={records.length === 0}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-bold shadow-sm transition whitespace-nowrap disabled:opacity-50"
           >
-            {isExportingExcel ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <FileSpreadsheet className="w-4 h-4" />
-            )}
-            {isExportingExcel ? 'Generating Excel...' : 'Export Excel Report (.XLSX)'}
+            <FileSpreadsheet className="w-4 h-4" />
+            Export Report (Date / Search / Counter)
           </button>
 
           <button
             type="button"
-            onClick={handleExportCsv}
-            disabled={filteredRecords.length === 0}
+            onClick={() => void handleQuickExportExcel()}
+            disabled={filteredRecords.length === 0 || isExportingExcel}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition whitespace-nowrap disabled:opacity-50"
+            title="Quick export current filtered view to Excel"
           >
-            <Download className="w-3.5 h-3.5 text-emerald-400" />
-            CSV
+            {isExportingExcel ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+            ) : (
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+            )}
+            Quick Excel
           </button>
         </div>
       </div>
@@ -1133,271 +1219,261 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
         </div>
       </div>
 
-      {/* KPI Summary Cards */}
+      {/* Report View Mode Switcher + KPI Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center bg-white border border-slate-200 rounded-xl p-1 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setReportViewMode('both')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+              reportViewMode === 'both'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Table2 className="w-3.5 h-3.5" />
+            Summary &amp; Detail
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportViewMode('summary')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+              reportViewMode === 'summary'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Store className="w-3.5 h-3.5" />
+            Summary Report
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportViewMode('detail')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+              reportViewMode === 'detail'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <LayoutList className="w-3.5 h-3.5" />
+            Detail Report
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => openExportModal(reportViewMode)}
+          disabled={records.length === 0}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-xs font-bold shadow-sm transition disabled:opacity-50"
+        >
+          <Download className="w-3.5 h-3.5" />
+          Custom Export ({reportViewMode === 'summary' ? 'Summary' : reportViewMode === 'detail' ? 'Detail' : 'Summary & Detail'})
+        </button>
+      </div>
+
+      {/* KPI Summary Cards — Ordered Cash -> Card -> Total Sale -> Petty Cash -> Deductions -> Net Sale */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Total Counter Sales</div>
-          <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">AED {fmt(summary.grossTotal)}</div>
-        </div>
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Cash / Card</div>
-          <div className="mt-1 text-xs font-bold text-slate-800 tabular-nums">
-            {fmt(summary.cashSale)} / {fmt(summary.cardSale)}
+          <div className="text-[10px] font-semibold uppercase text-slate-500">1. Cash Sale</div>
+          <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">
+            AED {fmt(summary.cashSale)}
           </div>
         </div>
         <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Entry Fee (SM)</div>
-          <div className="mt-1 text-base font-bold text-emerald-700 tabular-nums">AED {fmt(summary.entryFee)}</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">2. Card Sale</div>
+          <div className="mt-1 text-base font-bold text-indigo-700 tabular-nums">
+            AED {fmt(summary.cardSale)}
+          </div>
         </div>
         <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Guide + Staff Comm.</div>
+          <div className="text-[10px] font-semibold uppercase text-slate-500">3. Total Sale</div>
+          <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">
+            AED {fmt(summary.grossTotal)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-amber-200 bg-amber-50/30 p-3.5 shadow-sm">
+          <div className="text-[10px] font-semibold uppercase text-amber-800">
+            4. Petty Cash (TC→SM)
+          </div>
+          <div className="mt-1 text-base font-bold text-amber-700 tabular-nums">
+            AED {fmt(summary.pettyCashTicketToSupermarket)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-rose-200 bg-rose-50/30 p-3.5 shadow-sm">
+          <div className="text-[10px] font-semibold uppercase text-rose-700">
+            5. Less: All Deductions
+          </div>
           <div className="mt-1 text-base font-bold text-rose-700 tabular-nums">
-            AED {fmt(summary.guideCommission + summary.staffCommission)}
+            - AED {fmt(summary.totalDeductions)}
+          </div>
+          <div className="text-[10px] text-rose-600/80 tabular-nums truncate">
+            Comm {fmt(summary.guideCommission + summary.staffCommission)} · Fee {fmt(summary.entryFee)} · Wages {fmt(summary.dailyWages)}
           </div>
         </div>
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Emergency Funds</div>
-          <div className="mt-1 text-base font-bold text-amber-700 tabular-nums">AED {fmt(summary.emergencyFund)}</div>
-        </div>
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <div className="text-[10px] font-semibold uppercase text-slate-500">Cash Handover / SM Carry Fwd</div>
-          <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">AED {fmt(summary.cashHandoverTotal)}</div>
-          <div className="text-[10px] font-semibold text-emerald-700 tabular-nums">
-            SM Carry Fwd: AED {fmt(latestFilteredSmCarryForward)}
+        <div className="bg-emerald-50 rounded-2xl border border-emerald-300 p-3.5 shadow-sm">
+          <div className="text-[10px] font-bold uppercase text-emerald-800">6. Net Sale</div>
+          <div className="mt-1 text-base font-bold text-emerald-700 tabular-nums">
+            AED {fmt(summary.netCounterSales)}
           </div>
-        </div>
-      </div>
-
-      {/* Per-Counter Totals & Easy Breakdown Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              All Counters Summary (Click Any Counter to Filter)
+          {summary.supermarket > 0 && (
+            <div className="text-[10px] font-semibold text-emerald-800 tabular-nums">
+              SM Carry Fwd: AED {fmt(latestFilteredSmCarryForward)}
             </div>
-            <span className="text-[11px] text-slate-400">
-              Includes 3 formatted tabs in Excel: Executive Summary, Date-Wise Matrix &amp; Detailed Log
-            </span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {COUNTER_DEFINITIONS.map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                onClick={() => setSelectedCounter((prev) => (prev === c.key ? 'all' : c.key))}
-                className={`text-left p-3 rounded-xl border transition ${
-                  selectedCounter === c.key
-                    ? 'bg-emerald-50 border-emerald-400'
-                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-600">
-                  <span>{c.label}</span>
-                  <span className="text-[10px] font-mono text-slate-400">
-                    {c.staffCommissionMode === 'none'
-                      ? '0%'
-                      : c.staffCommissionMode === 'fixed'
-                        ? '50%'
-                        : 'Custom'}
-                  </span>
-                </div>
-                <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
-                  AED {fmt(summary[c.key])}
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1100px] text-xs border-collapse">
-            <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[10px] font-bold">
-              <tr>
-                <th className="border-b border-slate-200 px-3 py-2 text-left">Counter</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-left">Staff Rule</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-center">Entries</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Cash Sale</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Card Sale</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Entry Fee</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Total Sale</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Guide Comm.</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Daily Wages</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Staff Comm.</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Emergency</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Petty (TC→SM)</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Net Sales</th>
-                <th className="border-b border-slate-200 px-2.5 py-2 text-right">Handover</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {counterBreakdown.map((row) => (
-                <tr
-                  key={row.key}
-                  onClick={() => setSelectedCounter((prev) => (prev === row.key ? 'all' : row.key))}
-                  className={`cursor-pointer transition ${
-                    selectedCounter === row.key ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
-                  }`}
-                >
-                  <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">{row.label}</td>
-                  <td className="px-2.5 py-2 text-[11px] text-slate-500 whitespace-nowrap">{row.ruleLabel}</td>
-                  <td className="px-2.5 py-2 text-center font-mono text-slate-600 tabular-nums">{row.entries}</td>
-                  <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">{fmt(row.cashSale)}</td>
-                  <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">{fmt(row.cardSale)}</td>
-                  <td className="px-2.5 py-2 text-right font-mono text-emerald-700 tabular-nums">
-                    {row.key === 'supermarket' ? fmt(row.entryFee) : '—'}
-                  </td>
-                  <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
-                    {fmt(row.grossTotal)}
-                  </td>
-                  <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">{fmt(row.guideCommission)}</td>
-                  <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
-                    {row.key === 'supermarket' ? fmt(row.dailyWages) : '—'}
-                  </td>
-                  <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">{fmt(row.staffCommission)}</td>
-                  <td className="px-2.5 py-2 text-right font-mono text-amber-700 tabular-nums">{fmt(row.emergencyFund)}</td>
-                  <td className="px-2.5 py-2 text-right font-mono text-slate-800 tabular-nums">
-                    {row.key === 'supermarket' ? fmt(row.pettyCashTicketToSupermarket) : '—'}
-                  </td>
-                  <td className="px-2.5 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">
-                    {fmt(row.netCounterSales)}
-                  </td>
-                  <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
-                    {fmt(row.cashHandoverTotal)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          )}
         </div>
       </div>
 
-      {/* Report Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="text-sm sm:text-base font-bold text-slate-900">
-            Counter Sales Report ({filteredRecords.length})
-          </h3>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1260px] text-xs border-collapse">
-            <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[10px] font-bold">
-              <tr>
-                <th className="border-b border-slate-200 px-3 py-2.5 text-left">Date</th>
-                <th className="border-b border-slate-200 px-3 py-2.5 text-left">Counter</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Cash Sale</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Card Sale</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Entry Fee</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Total Sale</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Guide Comm.</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Daily Wages</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Staff Comm.</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Emergency</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Petty (TC→SM)</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Net Sales</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Cash in Hand</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">SM Carry Fwd</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-left">Notes</th>
-                <th className="border-b border-slate-200 px-2.5 py-2.5 text-center w-20">Action</th>
-              </tr>
-            </thead>
-            <tbody key={sortOrder} className="divide-y divide-slate-100">
-              {filteredRecords.length === 0 ? (
+      {/* SUMMARY REPORT */}
+      {(reportViewMode === 'both' || reportViewMode === 'summary') && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                  Summary Report — Counter-Wise Sales &amp; Net Sale
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Click any counter card or row to filter. Flow: Cash Sale → Card Sale → Total Sale → Petty Cash → Less Deductions → Net Sale.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openExportModal('summary')}
+                disabled={records.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition disabled:opacity-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600" />
+                Export Summary
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {COUNTER_DEFINITIONS.map((c) => {
+                const row = counterBreakdown.find((b) => b.key === c.key);
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    onClick={() => setSelectedCounter((prev) => (prev === c.key ? 'all' : c.key))}
+                    className={`text-left p-3 rounded-xl border transition ${
+                      selectedCounter === c.key
+                        ? 'bg-emerald-50 border-emerald-400'
+                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-600">
+                      <span>{c.label}</span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {row?.entries || 0} entr{(row?.entries || 0) === 1 ? 'y' : 'ies'}
+                      </span>
+                    </div>
+                    <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
+                      Total: AED {fmt(summary[c.key])}
+                    </div>
+                    <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                      Net Sale: AED {fmt(row?.netCounterSales || 0)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1120px] text-xs border-collapse">
+              <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[10px] font-bold">
                 <tr>
-                  <td colSpan={16} className="py-10 text-center text-slate-400 text-xs">
-                    No Counter Sales records found for the selected filters.
-                  </td>
+                  <th className="border-b border-slate-200 px-3 py-2.5 text-left">Counter</th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-center">Entries</th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Cash Sale</th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Card Sale</th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right font-extrabold text-slate-900">
+                    Total Sale
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-amber-700">
+                    Petty Cash
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Entry Fee
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Guide
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Daily Wages
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Staff
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Emergency
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-800">
+                    Total Less
+                  </th>
+                  <th className="border-b border-slate-200 px-3 py-2.5 text-right bg-emerald-50 text-emerald-800">
+                    Net Sale
+                  </th>
                 </tr>
-              ) : (
-                filteredRecords.map((rec) => {
-                  const recCounter = getRecordCounterKey(rec);
-                  const isSm = isSupermarketCounter(recCounter);
-                  const cf = isSm ? smCarryMap.get(rec.id) : undefined;
-                  return (
-                    <tr key={rec.id} className="hover:bg-slate-50/80">
-                      <td className="px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap tabular-nums">
-                        {rec.date}
-                      </td>
-                      <td className="px-3 py-2 font-bold text-slate-900 whitespace-nowrap">
-                        {getCounterLabel(recCounter)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">
-                        {fmt(rec.cashSale ?? 0)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">
-                        {fmt(rec.cardSale ?? 0)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums text-emerald-700">
-                        {isSm ? fmt(rec.entryFee ?? 0) : '—'}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
-                        {fmt(rec.grossTotal)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
-                        {fmt(rec.guideCommission)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
-                        {isSm ? fmt(rec.dailyWages ?? 0) : '—'}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
-                        {rec.staffCommission > 0 ? (
-                          <span>
-                            {fmt(rec.staffCommission)}{' '}
-                            <span className="text-[10px] text-slate-400">
-                              {rec.staffCommissionRate > 0 ? `(${rec.staffCommissionRate}%)` : '(Fixed AED)'}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="text-slate-300">—</span>
-                        )}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono text-amber-700 tabular-nums">
-                        {fmt(rec.emergencyFund)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono text-slate-800 tabular-nums">
-                        {isSm || rec.pettyCashTicketToSupermarket > 0
-                          ? fmt(rec.pettyCashTicketToSupermarket)
-                          : '—'}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">
-                        {fmt(rec.netCounterSales)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
-                        {fmt(rec.cashHandoverTotal)}
-                      </td>
-                      <td className="px-2.5 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">
-                        {isSm && cf ? fmt(cf.closingCarryForward) : '—'}
-                      </td>
-                      <td className="px-2.5 py-2 text-slate-600 max-w-[160px] truncate" title={rec.notes}>
-                        {rec.notes || '—'}
-                      </td>
-                      <td className="px-2.5 py-2 text-center whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => handleEditRow(rec)}
-                          title="Edit entry"
-                          className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteRecord(rec.id)}
-                          title="Delete entry"
-                          className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 ml-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-            {filteredRecords.length > 0 && (
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {counterBreakdown.map((row) => (
+                  <tr
+                    key={row.key}
+                    onClick={() => setSelectedCounter((prev) => (prev === row.key ? 'all' : row.key))}
+                    className={`cursor-pointer transition ${
+                      selectedCounter === row.key ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <div className="font-bold text-slate-900">{row.label}</div>
+                      <div className="text-[10px] text-slate-400">{row.ruleLabel}</div>
+                    </td>
+                    <td className="px-2.5 py-2.5 text-center font-mono text-slate-600 tabular-nums">
+                      {row.entries}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                      {fmt(row.cashSale)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                      {fmt(row.cardSale)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                      {fmt(row.grossTotal)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-amber-700 tabular-nums">
+                      {row.key === 'supermarket' && row.pettyCashTicketToSupermarket > 0
+                        ? fmt(row.pettyCashTicketToSupermarket)
+                        : '—'}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-rose-700 tabular-nums">
+                      {row.key === 'supermarket' && row.entryFee > 0 ? fmt(row.entryFee) : '—'}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-rose-700 tabular-nums">
+                      {row.guideCommission > 0 ? fmt(row.guideCommission) : '—'}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-rose-700 tabular-nums">
+                      {row.key === 'supermarket' && row.dailyWages > 0 ? fmt(row.dailyWages) : '—'}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-rose-700 tabular-nums">
+                      {row.staffCommission > 0 ? fmt(row.staffCommission) : '—'}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-rose-700 tabular-nums">
+                      {row.emergencyFund > 0 ? fmt(row.emergencyFund) : '—'}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono font-semibold text-rose-800 tabular-nums">
+                      {row.totalDeductions > 0 ? fmt(row.totalDeductions) : '—'}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700 bg-emerald-50/50 tabular-nums">
+                      {fmt(row.netCounterSales)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
               <tfoot className="bg-slate-900 text-white font-bold text-xs">
                 <tr>
-                  <td className="px-3 py-2.5 uppercase" colSpan={2}>
-                    Total ({summary.recordCount} row(s))
+                  <td className="px-3 py-2.5 uppercase">Grand Total</td>
+                  <td className="px-2.5 py-2.5 text-center font-mono tabular-nums">
+                    {summary.recordCount}
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
                     {fmt(summary.cashSale)}
@@ -1406,10 +1482,13 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                     {fmt(summary.cardSale)}
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
-                    {fmt(summary.entryFee)}
-                  </td>
-                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
                     {fmt(summary.grossTotal)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-300">
+                    {fmt(summary.pettyCashTicketToSupermarket)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                    {fmt(summary.entryFee)}
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
                     {fmt(summary.guideCommission)}
@@ -1420,28 +1499,478 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
                   <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
                     {fmt(summary.staffCommission)}
                   </td>
-                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-300">
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
                     {fmt(summary.emergencyFund)}
                   </td>
-                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
-                    {fmt(summary.pettyCashTicketToSupermarket)}
+                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-200">
+                    {fmt(summary.totalDeductions)}
                   </td>
-                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-300">
                     {fmt(summary.netCounterSales)}
                   </td>
-                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
-                    {fmt(summary.cashHandoverTotal)}
-                  </td>
-                  <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
-                    {fmt(latestFilteredSmCarryForward)}
-                  </td>
-                  <td colSpan={2} />
                 </tr>
               </tfoot>
-            )}
-          </table>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* DETAIL REPORT */}
+      {(reportViewMode === 'both' || reportViewMode === 'detail') && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                Detail Report ({filteredRecords.length} entries)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Day-by-day entries: Cash Sale → Card Sale → Total Sale → Petty Cash → Less Commissions &amp; Deductions → Net Sale.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openExportModal('detail')}
+              disabled={records.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600" />
+              Export Detail
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1200px] text-xs border-collapse">
+              <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[10px] font-bold">
+                <tr>
+                  <th className="border-b border-slate-200 px-3 py-2.5 text-left">Date</th>
+                  <th className="border-b border-slate-200 px-3 py-2.5 text-left">Counter</th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Cash Sale</th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right">Card Sale</th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-slate-900">
+                    Total Sale
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-amber-700">
+                    Petty Cash
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Entry Fee
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Guide
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Wages
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Staff
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-700">
+                    Less: Emergency
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-right text-rose-800">
+                    Total Less
+                  </th>
+                  <th className="border-b border-slate-200 px-3 py-2.5 text-right bg-emerald-50 text-emerald-800">
+                    Net Sale
+                  </th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-left">Notes</th>
+                  <th className="border-b border-slate-200 px-2.5 py-2.5 text-center w-20">Action</th>
+                </tr>
+              </thead>
+              <tbody key={sortOrder} className="divide-y divide-slate-100">
+                {filteredRecords.length === 0 ? (
+                  <tr>
+                    <td colSpan={15} className="py-10 text-center text-slate-400 text-xs">
+                      No Counter Sales records found for the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRecords.map((rec) => {
+                    const recCounter = getRecordCounterKey(rec);
+                    const isSm = isSupermarketCounter(recCounter);
+                    const cf = isSm ? smCarryMap.get(rec.id) : undefined;
+                    const rowDeductions = getRecordTotalDeductions(rec);
+                    return (
+                      <tr key={rec.id} className="hover:bg-slate-50/80">
+                        <td className="px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap tabular-nums">
+                          {rec.date}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <div className="font-bold text-slate-900">{getCounterLabel(recCounter)}</div>
+                          {isSm && cf && (
+                            <div className="text-[10px] text-emerald-700 tabular-nums">
+                              SM Carry Fwd: {fmt(cf.closingCarryForward)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">
+                          {fmt(rec.cashSale ?? 0)}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono text-slate-700 tabular-nums">
+                          {fmt(rec.cardSale ?? 0)}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 tabular-nums">
+                          {fmt(rec.grossTotal)}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono text-amber-700 tabular-nums">
+                          {isSm || rec.pettyCashTicketToSupermarket > 0
+                            ? fmt(rec.pettyCashTicketToSupermarket)
+                            : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono tabular-nums text-rose-700">
+                          {isSm && (rec.entryFee ?? 0) > 0 ? fmt(rec.entryFee ?? 0) : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
+                          {rec.guideCommission > 0 ? fmt(rec.guideCommission) : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
+                          {isSm && (rec.dailyWages ?? 0) > 0 ? fmt(rec.dailyWages ?? 0) : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums whitespace-nowrap">
+                          {rec.staffCommission > 0 ? (
+                            <span>
+                              {fmt(rec.staffCommission)}{' '}
+                              <span className="text-[10px] text-slate-400">
+                                {rec.staffCommissionRate > 0 ? `(${rec.staffCommissionRate}%)` : '(AED)'}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono text-rose-700 tabular-nums">
+                          {rec.emergencyFund > 0 ? fmt(rec.emergencyFund) : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono font-semibold text-rose-800 tabular-nums">
+                          {rowDeductions > 0 ? fmt(rowDeductions) : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-bold text-emerald-700 bg-emerald-50/40 tabular-nums">
+                          {fmt(rec.netCounterSales)}
+                        </td>
+                        <td className="px-2.5 py-2 text-slate-600 max-w-[150px] truncate" title={rec.notes}>
+                          {rec.notes || '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleEditRow(rec)}
+                            title="Edit entry"
+                            className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteRecord(rec.id)}
+                            title="Delete entry"
+                            className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 ml-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              {filteredRecords.length > 0 && (
+                <tfoot className="bg-slate-900 text-white font-bold text-xs">
+                  <tr>
+                    <td className="px-3 py-2.5 uppercase" colSpan={2}>
+                      Total ({summary.recordCount} row(s))
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
+                      {fmt(summary.cashSale)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums">
+                      {fmt(summary.cardSale)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-emerald-300">
+                      {fmt(summary.grossTotal)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-300">
+                      {fmt(summary.pettyCashTicketToSupermarket)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                      {fmt(summary.entryFee)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                      {fmt(summary.guideCommission)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                      {fmt(summary.dailyWages)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                      {fmt(summary.staffCommission)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-300">
+                      {fmt(summary.emergencyFund)}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-rose-200">
+                      {fmt(summary.totalDeductions)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-300">
+                      {fmt(summary.netCounterSales)}
+                    </td>
+                    <td colSpan={2} />
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* EXPORT REPORT MODAL (Date-wise, Search, Counter-wise, Summary vs Detail) */}
+      {isExportModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden">
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="text-base font-bold">Export Counter Sales &amp; Commissions</h3>
+                  <p className="text-[11px] text-slate-300">
+                    Filter by Date, Search, Counter, and choose Summary or Detail Report
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsExportModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+              {/* Date-wise & Search row */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Month (Optional)
+                  </label>
+                  <input
+                    type="month"
+                    value={exportMonth}
+                    onChange={(e) => setExportMonth(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    From Date
+                  </label>
+                  <input
+                    type="date"
+                    value={exportDateFrom}
+                    onChange={(e) => setExportDateFrom(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    To Date
+                  </label>
+                  <input
+                    type="date"
+                    value={exportDateTo}
+                    onChange={(e) => setExportDateTo(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Search option for Export */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500">
+                    Search Filter for Export
+                  </label>
+                  {(exportMonth || exportDateFrom || exportDateTo || exportSearch || exportCounters.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMonth('');
+                        setExportDateFrom('');
+                        setExportDateTo('');
+                        setExportCounters([]);
+                        setExportSearch('');
+                      }}
+                      className="text-[11px] font-semibold text-rose-600 hover:underline"
+                    >
+                      Clear Export Filters
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Search by notes, counter name, date, or amount..."
+                    value={exportSearch}
+                    onChange={(e) => setExportSearch(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:bg-white focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              {/* Counter-wise selection */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500">
+                    Counter-Wise Selection
+                  </label>
+                  <span className="text-[11px] text-slate-500">
+                    {exportCounters.length === 0
+                      ? 'All 8 Counters Selected'
+                      : `${exportCounters.length} counter(s) selected`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setExportCounters([])}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                      exportCounters.length === 0
+                        ? 'bg-slate-900 text-emerald-300 border-slate-900'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    All Counters
+                  </button>
+                  {COUNTER_DEFINITIONS.map((c) => {
+                    const active = exportCounters.includes(c.key);
+                    return (
+                      <button
+                        key={c.key}
+                        type="button"
+                        onClick={() => toggleExportCounter(c.key)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {c.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Report Scope Selection */}
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1.5">
+                  Report Format (Simple Summary &amp; Detail)
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'both', label: 'Summary + Detail' },
+                      { id: 'summary', label: 'Summary Report Only' },
+                      { id: 'detail', label: 'Detail Report Only' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setExportScope(opt.id)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                        exportScope === opt.id
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Live Export Preview */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                  <span>Export Preview ({exportFilteredRecords.length} matching records)</span>
+                  <span className="text-emerald-700 tabular-nums">
+                    Net Sale: AED {fmt(exportPreviewSummary.netCounterSales)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px]">
+                  <div>
+                    <div className="text-slate-400">Cash</div>
+                    <div className="font-bold text-slate-800 tabular-nums">
+                      {fmt(exportPreviewSummary.cashSale)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Card</div>
+                    <div className="font-bold text-indigo-700 tabular-nums">
+                      {fmt(exportPreviewSummary.cardSale)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Total Sale</div>
+                    <div className="font-bold text-slate-900 tabular-nums">
+                      {fmt(exportPreviewSummary.grossTotal)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Petty Cash</div>
+                    <div className="font-bold text-amber-700 tabular-nums">
+                      {fmt(exportPreviewSummary.pettyCashTicketToSupermarket)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Less Total</div>
+                    <div className="font-bold text-rose-700 tabular-nums">
+                      -{fmt(exportPreviewSummary.totalDeductions)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-emerald-700 font-semibold">Net Sale</div>
+                    <div className="font-bold text-emerald-700 tabular-nums">
+                      {fmt(exportPreviewSummary.netCounterSales)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsExportModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportCsv(exportFilteredRecords, exportScope)}
+                disabled={exportFilteredRecords.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                Download CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportExcel(exportFilteredRecords, exportScope)}
+                disabled={exportFilteredRecords.length === 0 || isExportingExcel}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+              >
+                {isExportingExcel ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="w-4 h-4" />
+                )}
+                {isExportingExcel ? 'Generating...' : 'Download Excel (.XLSX)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

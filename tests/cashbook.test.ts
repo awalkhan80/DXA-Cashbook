@@ -30,6 +30,7 @@ import {
 import {
   COUNTER_DEFINITIONS,
   buildCounterSalesCsv,
+  buildCounterSalesSummaryCsv,
   computeCounterSaleTotals,
   computeSingleCounterEntry,
   computeSupermarketCarryForwardMap,
@@ -570,9 +571,21 @@ test('Counter Sales computes counters, staff commission rules, emergency fund, p
   assert.equal(sum.recordCount, 2);
 
   const csv = buildCounterSalesCsv(recs);
-  assert.ok(csv.includes('Less: Staff Sales Commission'));
-  assert.ok(csv.includes('Petty Cash (Ticket Counter to Supermarket)'));
+  const csvHeaderLine = csv.split('\n')[0];
+  assert.ok(
+    csvHeaderLine.includes(
+      'Cash Sale,Card Sale,Total Sale,Petty Cash (Ticket Counter to Supermarket),Less: Entry Fee (Supermarket Only),Less: Commission To Guide,Less: Daily Wages (SM),Staff Comm %,Less: Staff Sales Commission,Less: Emergency Funds Saving,Total Deductions,Net Sale,Notes'
+    )
+  );
   assert.ok(csv.includes('TOTAL'));
+
+  const summaryCsv = buildCounterSalesSummaryCsv(recs);
+  const summaryCsvHeader = summaryCsv.split('\n')[0];
+  assert.equal(
+    summaryCsvHeader,
+    'Counter,Entries,Cash Sale,Card Sale,Total Sale,Petty Cash (TC to SM),Less: Entry Fee (SM),Less: Guide Commission,Less: Daily Wages (SM),Less: Staff Commission,Less: Emergency Fund,Total Deductions,Net Sale'
+  );
+  assert.ok(summaryCsv.includes('GRAND TOTAL'));
 });
 
 test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry Forward, and Staff Comm is customizable', () => {
@@ -767,7 +780,7 @@ test('Supermarket uses Cash+Card, Cash+Petty minus Entry Fee & Guide with Carry 
   }
 });
 
-test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters breakdown, Daily Wages & SM Carry Forward', async () => {
+test('Counter Sales Excel export creates Summary & Detail sheets ordered Cash -> Card -> Total Sale -> Petty Cash -> Deductions -> Net Sale, plus date/counter/search filtering', async () => {
   const sm = computeSingleCounterEntry({
     counter: 'supermarket',
     cashSale: 1000,
@@ -805,9 +818,19 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
   const recs = [
     { id: 'cs_sm_1', date: '2026-12-15', ...sm, notes: 'Morning shift' },
     { id: 'cs_ph_1', date: '2026-12-15', ...photo, notes: 'Fixed AED staff comm' },
-    { id: 'cs_sa_1', date: '2026-12-15', ...sandArt, notes: 'Evening shift' },
-    { id: 'cs_cf_0', date: '2026-12-15', ...zeroCafe, notes: 'Zero sale' },
+    { id: 'cs_sa_1', date: '2026-12-16', ...sandArt, notes: 'Evening shift' },
+    { id: 'cs_cf_0', date: '2026-12-16', ...zeroCafe, notes: 'Zero sale' },
   ];
+
+  // Export filter checks: date-wise + counter-wise + search
+  const dateFiltered = filterCounterSales(recs, {
+    dateFrom: '2026-12-16',
+    dateTo: '2026-12-16',
+    selectedCounters: ['sandArt', 'cafe'],
+    search: 'evening',
+  });
+  assert.equal(dateFiltered.length, 1);
+  assert.equal(dateFiltered[0].id, 'cs_sa_1');
 
   const breakdown = buildCounterWiseBreakdown(recs);
   assert.equal(breakdown.length, 8);
@@ -822,25 +845,66 @@ test('Counter Sales Excel export creates 3 formatted sheets with all 8 counters 
   const wb = await createCounterSalesExcelWorkbook(recs, { filterSummary: 'Dec 2026' });
   assert.deepEqual(
     wb.worksheets.map((ws) => ws.name),
-    ['Executive Summary', 'Date-Wise Counter Matrix', 'Detailed Entry Log']
+    ['Summary Report', 'Detail Report']
   );
 
-  const summarySheet = wb.getWorksheet('Executive Summary')!;
+  const summarySheet = wb.getWorksheet('Summary Report')!;
+  const summaryHeaders = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((col) =>
+    String(summarySheet.getRow(9).getCell(col).value)
+  );
+  assert.deepEqual(summaryHeaders, [
+    'Counter',
+    'Entries',
+    'Cash Sale',
+    'Card Sale',
+    'Total Sale',
+    'Petty Cash (TC→SM)',
+    'Less: Entry Fee (SM)',
+    'Less: Guide Comm.',
+    'Less: Daily Wages (SM)',
+    'Less: Staff Comm.',
+    'Less: Emergency Fund',
+    'Total Deductions',
+    'Net Sale',
+  ]);
   assert.equal(summarySheet.getCell('A10').value, 'Supermarket');
+  assert.equal(summarySheet.getCell('M10').value, 1000); // SM Net Sale = 1500 - (300+100+50+50)
   assert.equal(summarySheet.getCell('A17').value, 'Sand Art');
   assert.equal(summarySheet.getCell('A18').value, 'GRAND TOTAL');
   assert.ok(String(summarySheet.getCell('A20').value).includes('CARRY FORWARD'));
   assert.equal(summarySheet.getCell('F22').value, 1200); // Cash + Petty Cash
   assert.equal(summarySheet.getCell('I22').value, 50); // Less: Daily Wages
-  assert.equal(summarySheet.getCell('K22').value, 700); // Day Cash Balance in Hand (1200 - 300 - 100 - 50 - 50)
+  assert.equal(summarySheet.getCell('K22').value, 700); // Day Cash Balance in Hand
   assert.equal(summarySheet.getCell('M22').value, 700); // Carry Forward Balance
 
-  const logSheet = wb.getWorksheet('Detailed Entry Log')!;
-  const logCommBadges = [5, 6, 7, 8].map((r) => logSheet.getCell(`C${r}`).value);
+  const detailSheet = wb.getWorksheet('Detail Report')!;
+  const detailHeaders = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((col) =>
+    String(detailSheet.getRow(4).getCell(col).value)
+  );
+  assert.equal(detailHeaders[4], 'Cash Sale');
+  assert.equal(detailHeaders[5], 'Card Sale');
+  assert.equal(detailHeaders[6], 'Total Sale');
+  assert.equal(detailHeaders[7], 'Petty Cash (TC→SM)');
+  assert.equal(detailHeaders[13], 'Total Deductions');
+  assert.equal(detailHeaders[14], 'Net Sale');
+
+  const logCommBadges = [5, 6, 7, 8].map((r) => detailSheet.getCell(`C${r}`).value);
   assert.ok(logCommBadges.includes('Fixed AED'));
 
+  // Summary-only & Detail-only scopes produce single-sheet workbooks cleanly
+  const summaryOnlyWb = await createCounterSalesExcelWorkbook(recs, { reportScope: 'summary' });
+  assert.deepEqual(
+    summaryOnlyWb.worksheets.map((ws) => ws.name),
+    ['Summary Report']
+  );
+  const detailOnlyWb = await createCounterSalesExcelWorkbook(recs, { reportScope: 'detail' });
+  assert.deepEqual(
+    detailOnlyWb.worksheets.map((ws) => ws.name),
+    ['Detail Report']
+  );
+
   const buf = await wb.xlsx.writeBuffer();
-  assert.ok(buf.byteLength > 4000);
+  assert.ok(buf.byteLength > 3000);
 });
 
 test('findDuplicateCounterSaleRecord blocks same-date double entry per counter while allowing other counters and editing self', async () => {

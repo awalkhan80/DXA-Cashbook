@@ -373,6 +373,7 @@ export interface CounterSaleFilters {
   dateTo?: string;
   month?: string; // YYYY-MM
   selectedCounter?: 'all' | CounterKey;
+  selectedCounters?: CounterKey[];
   mode?: CounterSaleFilterMode;
   search?: string;
   sortOrder?: 'asc' | 'desc';
@@ -386,6 +387,10 @@ export function filterCounterSales(
   const to = (filters.dateTo || '').trim();
   const month = (filters.month || '').trim();
   const counter = filters.selectedCounter || 'all';
+  const countersList =
+    filters.selectedCounters && filters.selectedCounters.length > 0
+      ? filters.selectedCounters
+      : null;
   const mode = filters.mode || 'all';
   const q = (filters.search || '').trim().toLowerCase();
   const sortOrder = filters.sortOrder || 'desc';
@@ -394,7 +399,14 @@ export function filterCounterSales(
     if (month && !String(rec.date || '').startsWith(month)) return false;
     if (from && String(rec.date || '') < from) return false;
     if (to && String(rec.date || '') > to) return false;
-    if (counter !== 'all') {
+    if (countersList) {
+      const recKey = getRecordCounterKey(rec);
+      if (recKey) {
+        if (!countersList.includes(recKey)) return false;
+      } else if (!countersList.some((k) => (Number(rec[k]) || 0) > 0)) {
+        return false;
+      }
+    } else if (counter !== 'all') {
       if (rec.counter) {
         if (rec.counter !== counter) return false;
       } else if ((Number(rec[counter]) || 0) <= 0) {
@@ -410,8 +422,11 @@ export function filterCounterSales(
     if (mode === 'with_emergency' && rec.emergencyFund <= 0) return false;
     if (mode === 'with_petty_cash' && rec.pettyCashTicketToSupermarket <= 0) return false;
     if (q) {
-      const counterName = getCounterLabel(getRecordCounterKey(rec));
-      const hay = `${rec.date} ${counterName} ${rec.notes || ''}`.toLowerCase();
+      const recKey = getRecordCounterKey(rec);
+      const counterName = getCounterLabel(recKey);
+      const hay = `${rec.date} ${recKey || ''} ${counterName} ${rec.notes || ''} ${round2(
+        rec.grossTotal
+      )} ${round2(rec.netCounterSales)}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -424,6 +439,17 @@ export function filterCounterSales(
   });
 
   return filtered;
+}
+
+export function getRecordTotalDeductions(rec: CounterSaleRecord): number {
+  const isSm = isSupermarketCounter(getRecordCounterKey(rec));
+  return round2(
+    (isSm ? Number(rec.entryFee) || 0 : 0) +
+      (Number(rec.guideCommission) || 0) +
+      (isSm ? Number(rec.dailyWages) || 0 : 0) +
+      (Number(rec.staffCommission) || 0) +
+      (Number(rec.emergencyFund) || 0)
+  );
 }
 
 export function summarizeCounterSales(records: CounterSaleRecord[]) {
@@ -445,6 +471,7 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
     staffCommission: 0,
     emergencyFund: 0,
     pettyCashTicketToSupermarket: 0,
+    totalDeductions: 0,
     netCounterSales: 0,
     cashHandoverTotal: 0,
     recordCount: records.length,
@@ -468,6 +495,7 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
     totals.staffCommission += Number(r.staffCommission) || 0;
     totals.emergencyFund += Number(r.emergencyFund) || 0;
     totals.pettyCashTicketToSupermarket += Number(r.pettyCashTicketToSupermarket) || 0;
+    totals.totalDeductions += getRecordTotalDeductions(r);
     totals.netCounterSales += Number(r.netCounterSales) || 0;
     totals.cashHandoverTotal += Number(r.cashHandoverTotal) || 0;
   }
@@ -490,10 +518,19 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
     staffCommission: round2(totals.staffCommission),
     emergencyFund: round2(totals.emergencyFund),
     pettyCashTicketToSupermarket: round2(totals.pettyCashTicketToSupermarket),
+    totalDeductions: round2(totals.totalDeductions),
     netCounterSales: round2(totals.netCounterSales),
     cashHandoverTotal: round2(totals.cashHandoverTotal),
     recordCount: totals.recordCount,
   };
+}
+
+function escapeCsvCell(val: string | number): string {
+  const s = String(val ?? '');
+  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
 }
 
 export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
@@ -502,44 +539,40 @@ export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
     'Counter',
     'Cash Sale',
     'Card Sale',
-    'Entry Fee (Supermarket Only)',
     'Total Sale',
+    'Petty Cash (Ticket Counter to Supermarket)',
+    'Less: Entry Fee (Supermarket Only)',
     'Less: Commission To Guide',
     'Less: Daily Wages (SM)',
     'Staff Comm %',
     'Less: Staff Sales Commission',
     'Less: Emergency Funds Saving',
-    'Petty Cash (Ticket Counter to Supermarket)',
-    'Net Counter Sales',
-    'Cash Handover Total',
+    'Total Deductions',
+    'Net Sale',
     'Notes',
   ];
 
-  const escapeCsv = (val: string | number): string => {
-    const s = String(val ?? '');
-    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
-      return `"${s.replace(/"/g, '""')}"`;
-    }
-    return s;
-  };
-
-  const rows = records.map((r) => [
-    r.date,
-    getCounterLabel(getRecordCounterKey(r)),
-    round2(r.cashSale ?? 0).toFixed(2),
-    round2(r.cardSale ?? 0).toFixed(2),
-    round2(r.entryFee ?? 0).toFixed(2),
-    round2(r.grossTotal).toFixed(2),
-    round2(r.guideCommission).toFixed(2),
-    round2(r.dailyWages ?? 0).toFixed(2),
-    `${round2(r.staffCommissionRate)}%`,
-    round2(r.staffCommission).toFixed(2),
-    round2(r.emergencyFund).toFixed(2),
-    round2(r.pettyCashTicketToSupermarket).toFixed(2),
-    round2(r.netCounterSales).toFixed(2),
-    round2(r.cashHandoverTotal).toFixed(2),
-    r.notes || '',
-  ]);
+  const rows = records.map((r) => {
+    const isSm = isSupermarketCounter(getRecordCounterKey(r));
+    const totalDed = getRecordTotalDeductions(r);
+    return [
+      r.date,
+      getCounterLabel(getRecordCounterKey(r)),
+      round2(r.cashSale ?? 0).toFixed(2),
+      round2(r.cardSale ?? 0).toFixed(2),
+      round2(r.grossTotal).toFixed(2),
+      round2(r.pettyCashTicketToSupermarket).toFixed(2),
+      isSm ? round2(r.entryFee ?? 0).toFixed(2) : '0.00',
+      round2(r.guideCommission).toFixed(2),
+      isSm ? round2(r.dailyWages ?? 0).toFixed(2) : '0.00',
+      `${round2(r.staffCommissionRate)}%`,
+      round2(r.staffCommission).toFixed(2),
+      round2(r.emergencyFund).toFixed(2),
+      totalDed.toFixed(2),
+      round2(r.netCounterSales).toFixed(2),
+      r.notes || '',
+    ];
+  });
 
   const summary = summarizeCounterSales(records);
   rows.push([
@@ -547,20 +580,86 @@ export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
     `${summary.recordCount} record(s)`,
     summary.cashSale.toFixed(2),
     summary.cardSale.toFixed(2),
-    summary.entryFee.toFixed(2),
     summary.grossTotal.toFixed(2),
+    summary.pettyCashTicketToSupermarket.toFixed(2),
+    summary.entryFee.toFixed(2),
     summary.guideCommission.toFixed(2),
     summary.dailyWages.toFixed(2),
     '',
     summary.staffCommission.toFixed(2),
     summary.emergencyFund.toFixed(2),
-    summary.pettyCashTicketToSupermarket.toFixed(2),
+    summary.totalDeductions.toFixed(2),
     summary.netCounterSales.toFixed(2),
-    summary.cashHandoverTotal.toFixed(2),
     '',
   ]);
 
-  return [headers.map(escapeCsv).join(','), ...rows.map((r) => r.map(escapeCsv).join(','))].join(
+  return [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.map(escapeCsvCell).join(','))].join(
     '\n'
   );
 }
+
+export function buildCounterSalesSummaryCsv(records: CounterSaleRecord[]): string {
+  const headers = [
+    'Counter',
+    'Entries',
+    'Cash Sale',
+    'Card Sale',
+    'Total Sale',
+    'Petty Cash (TC to SM)',
+    'Less: Entry Fee (SM)',
+    'Less: Guide Commission',
+    'Less: Daily Wages (SM)',
+    'Less: Staff Commission',
+    'Less: Emergency Fund',
+    'Total Deductions',
+    'Net Sale',
+  ];
+
+  const rows: (string | number)[][] = [];
+  for (const def of COUNTER_DEFINITIONS) {
+    const matched = records.filter((r) => {
+      const k = getRecordCounterKey(r);
+      if (k) return k === def.key;
+      return (Number(r[def.key]) || 0) > 0;
+    });
+    const s = summarizeCounterSales(matched);
+    const isSm = isSupermarketCounter(def.key);
+    rows.push([
+      def.label,
+      s.recordCount,
+      s.cashSale.toFixed(2),
+      s.cardSale.toFixed(2),
+      s.grossTotal.toFixed(2),
+      isSm ? s.pettyCashTicketToSupermarket.toFixed(2) : '0.00',
+      isSm ? s.entryFee.toFixed(2) : '0.00',
+      s.guideCommission.toFixed(2),
+      isSm ? s.dailyWages.toFixed(2) : '0.00',
+      s.staffCommission.toFixed(2),
+      s.emergencyFund.toFixed(2),
+      s.totalDeductions.toFixed(2),
+      s.netCounterSales.toFixed(2),
+    ]);
+  }
+
+  const grand = summarizeCounterSales(records);
+  rows.push([
+    'GRAND TOTAL',
+    grand.recordCount,
+    grand.cashSale.toFixed(2),
+    grand.cardSale.toFixed(2),
+    grand.grossTotal.toFixed(2),
+    grand.pettyCashTicketToSupermarket.toFixed(2),
+    grand.entryFee.toFixed(2),
+    grand.guideCommission.toFixed(2),
+    grand.dailyWages.toFixed(2),
+    grand.staffCommission.toFixed(2),
+    grand.emergencyFund.toFixed(2),
+    grand.totalDeductions.toFixed(2),
+    grand.netCounterSales.toFixed(2),
+  ]);
+
+  return [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.map(escapeCsvCell).join(','))].join(
+    '\n'
+  );
+}
+
