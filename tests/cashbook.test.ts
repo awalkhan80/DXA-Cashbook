@@ -1246,12 +1246,48 @@ test('Damage Charges exposes advance sub-categories and triggers staff selection
   const { isDamageChargeCategory } = await import('../src/data/defaultAccounts');
   assert.equal(isDamageChargeCategory('Damage Charges'), true);
   assert.equal(isDamageChargeCategory('damage charge'), true);
+  assert.equal(isDamageChargeCategory('Damage Charges Received'), false);
   assert.equal(isDamageChargeCategory('Café Expenses'), false);
   assert.equal(isSalaryOrAdvanceCategory('Damage Charges'), false);
 
   const damageSubs = getExpenseSubCategoryOptions('Damage Charges');
   assert.ok(damageSubs.includes('Advance Given to Staff'));
   assert.ok(damageSubs.includes('Bills Submitted Against Advance'));
+});
+
+test('Track-only advance tracks employee balance without deducting Ticket Counter Cash or inflating Owner Capital', () => {
+  const opening: Transaction = {
+    ...INITIAL_TRANSACTIONS[0],
+    id: 'open_tc_track',
+    date: '2026-12-18',
+    register: 'ticket_counter',
+    type: 'opening_balance',
+    amount: 1000,
+    totalPaid: 1000,
+    status: 'posted',
+  };
+
+  const trackAdv: Transaction = {
+    ...buildGiveAdvancePayload({
+      date: '2026-12-18',
+      register: 'ticket_counter',
+      amount: 2200,
+      staffName: 'Noman Khan',
+      subCategory: 'Official Expense Advance',
+      trackOnly: true,
+    }),
+    id: 'adv_track_1',
+    timestamp: '2026-12-18T10:00:00Z',
+    status: 'posted',
+    journalEntries: [],
+  };
+
+  const bal = calculateBalances([opening, trackAdv]);
+  assert.equal(bal.ticketCounterCash, 1000);
+  assert.equal(bal.supermarketCash, 0);
+  assert.equal(bal.ownerCapitalPaidTotal, 0);
+  assert.equal(bal.staffExpenseAdvanceReceivable, 2200);
+  assert.equal(bal.totalExpenses, 0);
 });
 
 

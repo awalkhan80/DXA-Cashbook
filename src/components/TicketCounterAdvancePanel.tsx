@@ -13,6 +13,7 @@ import {
   getMergedCategoryOptions,
 } from '../data/defaultAccounts';
 import {
+  TRACK_ONLY_ADVANCE_SOURCE,
   buildAdvanceReturnPayload,
   buildBillAgainstAdvancePayload,
   buildGiveAdvancePayload,
@@ -20,6 +21,7 @@ import {
 } from '../utils/staffExpenseAdvances';
 import { createClientRequestId } from '../services/firestoreLedger';
 import {
+  AlertTriangle,
   Coins,
   Edit3,
   FileCheck2,
@@ -27,6 +29,7 @@ import {
   Plus,
   RotateCcw,
   Ticket,
+  Trash2,
   X,
 } from 'lucide-react';
 
@@ -40,6 +43,7 @@ interface TicketCounterAdvancePanelProps {
     clientRequestId: string
   ) => Promise<void>;
   onOpenEditModal?: (tx: Transaction) => void;
+  onDeleteTransaction?: (id: string) => void;
 }
 
 type PanelActionMode = 'none' | 'give_advance' | 'submit_bill' | 'return_cash';
@@ -54,6 +58,7 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
   staffExpenseAdvances = [],
   onAddTransaction,
   onOpenEditModal,
+  onDeleteTransaction,
 }) => {
   const activeStaff = useMemo(
     () =>
@@ -69,7 +74,13 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
   );
 
   const ticketAdvances = useMemo(
-    () => ledger.allAdvanceRecords.filter((adv) => adv.tx.register === 'ticket_counter'),
+    () =>
+      ledger.allAdvanceRecords.filter(
+        (adv) =>
+          adv.tx.register === 'ticket_counter' ||
+          adv.tx.sourceAccount === TRACK_ONLY_ADVANCE_SOURCE ||
+          adv.tx.referenceId === 'TC-TRACK-ONLY'
+      ),
     [ledger.allAdvanceRecords]
   );
 
@@ -175,6 +186,8 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
   const [supplierName, setSupplierName] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [description, setDescription] = useState('');
+  const [trackOnlyMode, setTrackOnlyMode] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -211,6 +224,7 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
     if (mode === 'give_advance') {
       setAdvSubCategory(advanceSubCategories[0] || 'Official Expense Advance');
       setCustomAdvSubCategory('');
+      setTrackOnlyMode(false);
       setAmount('');
       setDescription('');
       setInvoiceNumber('');
@@ -304,6 +318,7 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
           subCategory: sub || 'Official Expense Advance',
           description: description.trim(),
           invoiceNumber,
+          trackOnly: trackOnlyMode,
         });
       } else if (actionMode === 'submit_bill' && targetAdvance) {
         const sub =
@@ -425,6 +440,61 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {actionMode === 'give_advance' && (() => {
+            const sameDayExisting = ticketAdvances.filter(
+              (a) =>
+                a.tx.date === date &&
+                a.staffName.trim().toLowerCase() === selectedStaffName.trim().toLowerCase()
+            );
+            return (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTrackOnlyMode(false)}
+                    className={`px-3 py-2 rounded-xl border text-left text-xs transition ${
+                      !trackOnlyMode
+                        ? 'bg-amber-50 border-amber-400 text-amber-950 font-bold'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div>Deduct from Ticket Counter Cash Now</div>
+                    <div className="text-[10px] font-normal opacity-80">
+                      Use ONLY when handing out brand-new cash today.
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTrackOnlyMode(true)}
+                    className={`px-3 py-2 rounded-xl border text-left text-xs transition ${
+                      trackOnlyMode
+                        ? 'bg-sky-50 border-sky-400 text-sky-950 font-bold'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div>Already Paid in Expenses (Track Only)</div>
+                    <div className="text-[10px] font-normal opacity-80">
+                      Tracks staff balance without deducting Ticket Counter Cash again.
+                    </div>
+                  </button>
+                </div>
+                {sameDayExisting.length > 0 && !trackOnlyMode && (
+                  <div className="flex items-start gap-2 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 text-[11px] text-amber-950">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>{selectedStaffName}</strong> already has {sameDayExisting.length}{' '}
+                      advance entry on {date} (AED{' '}
+                      {sameDayExisting.reduce((s, a) => s + a.advanceAmount, 0).toFixed(2)}). If
+                      this cash was already recorded in your expenses, choose{' '}
+                      <strong>Already Paid in Expenses (Track Only)</strong> or edit the existing
+                      row to avoid deducting cash twice.
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {actionMode === 'give_advance' ? (
@@ -714,7 +784,9 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
               disabled={isSaving}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-bold transition disabled:opacity-60 ${
                 actionMode === 'give_advance'
-                  ? 'bg-amber-600 hover:bg-amber-500'
+                  ? trackOnlyMode
+                    ? 'bg-sky-600 hover:bg-sky-500'
+                    : 'bg-amber-600 hover:bg-amber-500'
                   : actionMode === 'submit_bill'
                     ? 'bg-indigo-500 hover:bg-indigo-600'
                     : 'bg-emerald-600 hover:bg-emerald-500'
@@ -722,7 +794,9 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
             >
               {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               {actionMode === 'give_advance'
-                ? 'Pay Advance from Ticket Counter'
+                ? trackOnlyMode
+                  ? 'Save Track-Only Advance (No Cash Deduction)'
+                  : 'Pay Advance from Ticket Counter'
                 : actionMode === 'submit_bill'
                   ? 'Deduct Bill from Advance'
                   : 'Deposit Returned Cash'}
@@ -938,7 +1012,13 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono text-slate-800">
-                      AED {adv.advanceAmount.toFixed(2)}
+                      <div>AED {adv.advanceAmount.toFixed(2)}</div>
+                      {(adv.tx.sourceAccount === TRACK_ONLY_ADVANCE_SOURCE ||
+                        adv.tx.referenceId === 'TC-TRACK-ONLY') && (
+                        <div className="text-[9px] font-sans font-bold text-sky-700">
+                          Track Only
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono text-indigo-700">
                       AED {adv.settledBills.toFixed(2)}
@@ -957,36 +1037,70 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
                     </td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
-                        {onOpenEditModal && transactions.some((t) => t.id === adv.id) && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenEditModal(transactions.find((t) => t.id === adv.id)!)}
-                            title="Edit advance entry"
-                            className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold border border-slate-200"
-                          >
-                            <Edit3 className="w-2.5 h-2.5" />
-                            Edit
-                          </button>
-                        )}
-                        {adv.remainingBalance > 0.005 ? (
+                        {confirmDeleteId === adv.id ? (
                           <>
                             <button
                               type="button"
-                              onClick={() => openMode('submit_bill', adv.id)}
-                              className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                              onClick={() => {
+                                onDeleteTransaction?.(adv.id);
+                                setConfirmDeleteId(null);
+                              }}
+                              className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold"
                             >
-                              + Deduct Bill
+                              Confirm Delete
                             </button>
                             <button
                               type="button"
-                              onClick={() => openMode('return_cash', adv.id)}
-                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold"
                             >
-                              Return
+                              Cancel
                             </button>
                           </>
                         ) : (
-                          <span className="text-[11px] font-semibold text-emerald-700 ml-1">Cleared</span>
+                          <>
+                            {onOpenEditModal && transactions.some((t) => t.id === adv.id) && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenEditModal(transactions.find((t) => t.id === adv.id)!)}
+                                title="Edit advance entry"
+                                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold border border-slate-200"
+                              >
+                                <Edit3 className="w-2.5 h-2.5" />
+                                Edit
+                              </button>
+                            )}
+                            {onDeleteTransaction && transactions.some((t) => t.id === adv.id) && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(adv.id)}
+                                title="Delete advance entry"
+                                className="inline-flex items-center p-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                            {adv.remainingBalance > 0.005 ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openMode('submit_bill', adv.id)}
+                                  className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                                >
+                                  + Deduct Bill
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openMode('return_cash', adv.id)}
+                                  className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
+                                >
+                                  Return
+                                </button>
+                              </>
+                            ) : (
+                              <span className="text-[11px] font-semibold text-emerald-700 ml-1">Cleared</span>
+                            )}
+                          </>
                         )}
                       </div>
                     </td>

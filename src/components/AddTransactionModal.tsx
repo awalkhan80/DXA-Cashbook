@@ -354,7 +354,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         : subCategory
       : '';
   const isStaffExpAdvCat = isExpenseAdvanceCategory(resolvedCategory);
-  const isDamageChargeCat = isDamageChargeCategory(resolvedCategory);
+  const isDamageChargeCat =
+    type === 'expense' && isDamageChargeCategory(resolvedCategory);
   const isAnyAdvanceCat =
     !isStaffExpAdvCat &&
     type === 'expense' &&
@@ -587,6 +588,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             ? 'advance_returned'
             : undefined;
 
+    const isDamageReceived =
+      resolvedCategory.toLowerCase().includes('damage') &&
+      (resolvedCategory.toLowerCase().includes('received') || type !== 'expense');
     const staffMeta =
       showEmployeeDesignation && selectedStaff
         ? {
@@ -601,7 +605,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               cleanDesignation ||
               (settledAgainstAdvance ? `Advance Bill (${effectiveAdvanceId})` : undefined),
           }
-        : {};
+        : isDamageReceived && editingTransaction
+          ? {
+              staffName: '',
+              supplierName: '',
+              referenceId: '',
+            }
+          : {};
     const subAndAdvMeta = {
       subCategory: cleanSub || undefined,
       advanceAction,

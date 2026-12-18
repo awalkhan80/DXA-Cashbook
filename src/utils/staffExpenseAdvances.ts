@@ -469,6 +469,8 @@ export function buildStaffExpenseAdvanceRecord(
   };
 }
 
+export const TRACK_ONLY_ADVANCE_SOURCE = 'Already Paid in Cashbook (No Deduction)';
+
 export function buildGiveAdvancePayload(params: {
   date: string;
   register: Transaction['register'];
@@ -478,12 +480,15 @@ export function buildGiveAdvancePayload(params: {
   description?: string;
   invoiceNumber?: string;
   referenceId?: string;
+  trackOnly?: boolean;
 }): Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'> {
   const amt = roundMoney(params.amount);
   const cleanStaff = params.staffName.trim().slice(0, 120);
   const cleanSub = (params.subCategory || 'Advance Given to Staff').trim().slice(0, 120);
-  const sourceAccount =
-    params.register === 'ticket_counter'
+  const effectiveRegister: Transaction['register'] = params.trackOnly ? 'general' : params.register;
+  const sourceAccount = params.trackOnly
+    ? TRACK_ONLY_ADVANCE_SOURCE
+    : params.register === 'ticket_counter'
       ? 'Ticket Counter Cash'
       : params.register === 'bank_payment'
         ? 'Company Bank Account'
@@ -493,13 +498,14 @@ export function buildGiveAdvancePayload(params: {
 
   return {
     date: params.date,
-    register: params.register,
+    register: effectiveRegister,
     type: 'expense',
     sourceAccount,
     targetAccount: STAFF_EXPENSE_ADVANCE_CATEGORY,
     amount: amt,
     description: (
-      params.description?.trim() || `${cleanSub} — ${cleanStaff}`
+      params.description?.trim() ||
+      `${cleanSub} — ${cleanStaff}${params.trackOnly ? ' (Track Only)' : ''}`
     ).slice(0, 300),
     category: STAFF_EXPENSE_ADVANCE_CATEGORY,
     subCategory: cleanSub,
@@ -507,7 +513,9 @@ export function buildGiveAdvancePayload(params: {
     advanceAction: 'advance_given',
     supplierName: cleanStaff,
     invoiceNumber: params.invoiceNumber?.trim() || undefined,
-    referenceId: params.referenceId?.trim() || undefined,
+    referenceId:
+      params.referenceId?.trim() ||
+      (params.trackOnly ? 'TC-TRACK-ONLY' : undefined),
     vatStatus: 'no_vat',
     vatPercentage: 0,
     vatAmount: 0,

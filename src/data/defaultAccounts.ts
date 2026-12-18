@@ -290,5 +290,13 @@ export function isExpenseAdvanceCategory(category: string): boolean {
 
 export function isDamageChargeCategory(category: string): boolean {
   const c = String(category || '').trim().toLowerCase();
+  if (
+    c.includes('received') ||
+    c.includes('income') ||
+    c.includes('revenue') ||
+    c.includes('collection')
+  ) {
+    return false;
+  }
   return c.includes('damage charge') || c.includes('damage fee') || c === 'damage';
 }

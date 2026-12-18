@@ -118,7 +118,10 @@ export function calculateBalances(transactions: Transaction[]) {
         bankPaymentsTotal += amt;
       }
     } else if (t.register === 'general') {
-      if (t.type === 'expense' && !isAdvBill) {
+      const isTrackOnlyAdv =
+        isAdvGiven &&
+        String(t.sourceAccount || '').toLowerCase().includes('no deduction');
+      if (t.type === 'expense' && !isAdvBill && !isTrackOnlyAdv) {
         ownerCapitalPaidTotal += amt;
       }
     }

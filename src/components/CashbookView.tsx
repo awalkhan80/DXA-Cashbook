@@ -173,6 +173,7 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
           staffExpenseAdvances={staffExpenseAdvances}
           onAddTransaction={onAddTransaction}
           onOpenEditModal={onOpenEditModal}
+          onDeleteTransaction={onDeleteTransaction}
         />
       )}
 
