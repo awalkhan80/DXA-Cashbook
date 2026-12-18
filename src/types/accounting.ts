@@ -45,6 +45,10 @@ export interface Transaction {
   amount: number;
   description: string;
   category: string;
+  subCategory?: string;
+  staffName?: string;
+  advanceAction?: 'advance_given' | 'bill_against_advance' | 'advance_returned';
+  advanceTransactionId?: string;
   vatStatus: VatStatus;
   vatPercentage: number;
   vatAmount: number;

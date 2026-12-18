@@ -48,8 +48,10 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
     if (register !== 'all' && t.register !== register) return false;
     if (onlyDuplicates && duplicateIds.size > 0 && !duplicateIds.has(t.id)) return false;
     if (typeFilter !== 'all' && t.type !== typeFilter) return false;
-    if (searchTerm && !String(t.description || '').toLowerCase().includes(searchTerm.toLowerCase()) && !String(t.category || '').toLowerCase().includes(searchTerm.toLowerCase())) {
-      return false;
+    if (searchTerm) {
+      const q = searchTerm.toLowerCase();
+      const hay = `${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${t.staffName || ''} ${t.supplierName || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
     }
     return true;
   });
@@ -206,13 +208,19 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                           ? 'bg-indigo-50 text-indigo-700'
                           : tx.register === 'bank_payment'
                             ? 'bg-blue-50 text-blue-700'
-                            : 'bg-emerald-50 text-emerald-700'
+                            : tx.register === 'general'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-emerald-50 text-emerald-700'
                       }`}>
                         {tx.register === 'ticket_counter'
                           ? 'Ticket Counter'
                           : tx.register === 'bank_payment'
                             ? 'Bank Payment'
-                            : 'Supermarket'}
+                            : tx.register === 'general'
+                              ? tx.advanceAction === 'bill_against_advance'
+                                ? 'Advance Bill'
+                                : 'Owner / General'
+                              : 'Supermarket'}
                       </span>
                       {duplicateIds.has(tx.id) && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
@@ -243,9 +251,16 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-medium">
-                    {tx.category}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-medium">
+                      {tx.category}
+                    </span>
+                    {tx.subCategory && (
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-medium">
+                        {tx.subCategory}
+                      </span>
+                    )}
+                  </div>
                   <span className="text-slate-500 capitalize">{tx.type.replace('_', ' ')}</span>
                 </div>
 
@@ -339,20 +354,33 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                           ? 'bg-indigo-50 text-indigo-700'
                           : tx.register === 'bank_payment'
                             ? 'bg-blue-50 text-blue-700'
-                            : 'bg-emerald-50 text-emerald-700'
+                            : tx.register === 'general'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-emerald-50 text-emerald-700'
                       }`}>
                         {tx.register === 'ticket_counter'
                           ? 'Ticket Counter'
                           : tx.register === 'bank_payment'
                             ? 'Bank Payment'
-                            : 'Supermarket'}
+                            : tx.register === 'general'
+                              ? tx.advanceAction === 'bill_against_advance'
+                                ? 'Advance Bill'
+                                : 'Owner / General'
+                              : 'Supermarket'}
                       </span>
                     </td>
                     <td className="py-3 px-4 font-medium text-slate-900">{tx.description}</td>
                     <td className="py-3 px-4 text-slate-600">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-medium">
-                        {tx.category}
-                      </span>
+                      <div className="flex flex-col items-start gap-1">
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-medium">
+                          {tx.category}
+                        </span>
+                        {tx.subCategory && (
+                          <span className="text-[11px] font-medium text-indigo-700">
+                            {tx.subCategory}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-slate-600 capitalize text-xs">{tx.type.replace('_', ' ')}</td>
                     <td className={`py-3 px-4 text-right font-bold whitespace-nowrap ${

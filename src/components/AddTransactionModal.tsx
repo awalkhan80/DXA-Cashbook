@@ -7,7 +7,9 @@ import {
 } from '../data/defaultStaff';
 import {
   BASE_CHART_OF_ACCOUNTS,
+  getExpenseSubCategoryOptions,
   getMergedCategoryOptions,
+  isExpenseAdvanceCategory,
   isSalaryOrAdvanceCategory,
 } from '../data/defaultAccounts';
 import {
@@ -48,6 +50,7 @@ interface AddTransactionModalProps {
 const DRAFT_STORAGE_KEY = 'cashledger_add_tx_draft_v1';
 
 const CUSTOM_CATEGORY_VALUE = '__custom__';
+const CUSTOM_SUBCATEGORY_VALUE = '__custom_sub__';
 
 export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   isOpen,
@@ -76,6 +79,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState(CATEGORY_OPTIONS_BY_TYPE.expense[0]);
   const [customCategory, setCustomCategory] = useState('');
+  const [subCategory, setSubCategory] = useState('');
+  const [customSubCategory, setCustomSubCategory] = useState('');
+  const [settledAgainstAdvance, setSettledAgainstAdvance] = useState(false);
   const [selectedStaffId, setSelectedStaffId] = useState<string>(activeStaff[0]?.id || 'staff_01');
   const [staffDesignation, setStaffDesignation] = useState<string>(activeStaff[0]?.designation || '');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
@@ -147,7 +153,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setAllowNegative(true);
 
       const matchedStaff = activeStaff.find(
-        (s) => s.name.trim().toLowerCase() === String(editingTransaction.supplierName || '').trim().toLowerCase()
+        (s) =>
+          s.name.trim().toLowerCase() ===
+          String(editingTransaction.staffName || editingTransaction.supplierName || '').trim().toLowerCase()
       );
       if (matchedStaff) {
         setSelectedStaffId(matchedStaff.id);
@@ -164,6 +172,24 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         setCategory(CUSTOM_CATEGORY_VALUE);
         setCustomCategory(existingCat);
       }
+
+      const existingSub = String(editingTransaction.subCategory || '').trim();
+      const subOpts = getExpenseSubCategoryOptions(existingCat);
+      if (!existingSub) {
+        setSubCategory('');
+        setCustomSubCategory('');
+      } else if (subOpts.includes(existingSub)) {
+        setSubCategory(existingSub);
+        setCustomSubCategory('');
+      } else {
+        setSubCategory(CUSTOM_SUBCATEGORY_VALUE);
+        setCustomSubCategory(existingSub);
+      }
+      setSettledAgainstAdvance(
+        editingTransaction.advanceAction === 'bill_against_advance' ||
+          String(editingTransaction.sourceAccount || '').trim().toLowerCase() ===
+            'staff expense advance'
+      );
     } else {
       // Restore draft if user was interrupted by a refresh or error
       let restored = false;
@@ -177,6 +203,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             description?: string;
             category?: string;
             customCategory?: string;
+            subCategory?: string;
+            customSubCategory?: string;
+            settledAgainstAdvance?: boolean;
             date?: string;
             clientRequestId?: string;
           };
@@ -187,6 +216,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             setDescription(d.description || '');
             setCategory(d.category || CATEGORY_OPTIONS_BY_TYPE.expense[0]);
             setCustomCategory(d.customCategory || '');
+            setSubCategory(d.subCategory || '');
+            setCustomSubCategory(d.customSubCategory || '');
+            setSettledAgainstAdvance(Boolean(d.settledAgainstAdvance));
             setDate(d.date || new Date().toISOString().split('T')[0]);
             if (d.clientRequestId) clientRequestIdRef.current = d.clientRequestId;
             restored = true;
@@ -202,6 +234,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         setDescription('');
         setCategory(CATEGORY_OPTIONS_BY_TYPE.expense[0]);
         setCustomCategory('');
+        setSubCategory('');
+        setCustomSubCategory('');
+        setSettledAgainstAdvance(false);
         setDate(new Date().toISOString().split('T')[0]);
       }
       setAllowNegative(false);
@@ -221,6 +256,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           description,
           category,
           customCategory,
+          subCategory,
+          customSubCategory,
+          settledAgainstAdvance,
           date,
           clientRequestId: clientRequestIdRef.current,
         })
@@ -228,7 +266,20 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     } catch {
       // Ignore storage error
     }
-  }, [isOpen, editingTransaction, register, type, amount, description, category, customCategory, date]);
+  }, [
+    isOpen,
+    editingTransaction,
+    register,
+    type,
+    amount,
+    description,
+    category,
+    customCategory,
+    subCategory,
+    customSubCategory,
+    settledAgainstAdvance,
+    date,
+  ]);
 
   const resolvedCategoryPreview =
     category === CUSTOM_CATEGORY_VALUE
@@ -267,7 +318,18 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     category === CUSTOM_CATEGORY_VALUE
       ? customCategory.trim() || availableCategories[0]
       : category;
-  const showEmployeeDesignation = isSalaryOrAdvanceCategory(resolvedCategory);
+  const availableSubCategories = getExpenseSubCategoryOptions(resolvedCategory);
+  const resolvedSubCategory =
+    type === 'expense' || Boolean(subCategory)
+      ? subCategory === CUSTOM_SUBCATEGORY_VALUE
+        ? customSubCategory.trim()
+        : subCategory
+      : '';
+  const isStaffExpAdvCat = isExpenseAdvanceCategory(resolvedCategory);
+  const showEmployeeDesignation =
+    isSalaryOrAdvanceCategory(resolvedCategory) ||
+    isStaffExpAdvCat ||
+    (type === 'expense' && settledAgainstAdvance);
   const selectedStaff =
     activeStaff.find((s) => s.id === selectedStaffId) || activeStaff[0] || null;
 
@@ -276,6 +338,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     const nextOptions = getMergedCategoryOptions(newType, chartAccounts);
     setCategory(nextOptions[0]);
     setCustomCategory('');
+    setSubCategory('');
+    setCustomSubCategory('');
+    if (newType !== 'expense') {
+      setSettledAgainstAdvance(false);
+    }
   };
 
   const handleOpenAddStaff = () => {
@@ -361,6 +428,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   }
 
   const willBeNegative =
+    !settledAgainstAdvance &&
     register !== 'bank_payment' &&
     register !== 'general' &&
     (type === 'expense' || type === 'shortage' || type === 'transfer') &&
@@ -400,6 +468,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
+    if (subCategory === CUSTOM_SUBCATEGORY_VALUE && !customSubCategory.trim()) {
+      setValidationError('Please enter a custom expense sub-category.');
+      return;
+    }
+
     if (!editingTransaction && willBeNegative && !allowNegative) {
       setValidationError('Please tick "Explicitly approve negative balance" above to post this entry.');
       return;
@@ -410,26 +483,57 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
+    const effectiveRegister =
+      type === 'expense' && settledAgainstAdvance ? 'general' : register;
+
     const { sourceAccount: source, targetAccount: target } = resolveDoubleEntryAccounts(
-      register,
+      effectiveRegister,
       type,
       resolvedCategory,
-      register === 'general' ? 'Capital From Owner' : editingTransaction?.sourceAccount
+      type === 'expense' && settledAgainstAdvance
+        ? 'Staff Expense Advance'
+        : effectiveRegister === 'general'
+          ? 'Capital From Owner'
+          : editingTransaction?.sourceAccount
     );
 
     const cleanDesignation = staffDesignation.trim().slice(0, 80);
+    const cleanSub = resolvedSubCategory.trim().slice(0, 120);
+    const advanceAction: Transaction['advanceAction'] | undefined =
+      type === 'expense' && settledAgainstAdvance
+        ? 'bill_against_advance'
+        : type === 'expense' && isStaffExpAdvCat
+          ? cleanSub.toLowerCase() === 'bills submitted against advance'
+            ? 'bill_against_advance'
+            : 'advance_given'
+          : type === 'receipt' && isStaffExpAdvCat
+            ? 'advance_returned'
+            : undefined;
+
     const staffMeta =
       showEmployeeDesignation && selectedStaff
         ? {
-            supplierName: selectedStaff.name.slice(0, 120),
-            referenceId: cleanDesignation || undefined,
+            staffName: selectedStaff.name.slice(0, 120),
+            supplierName:
+              settledAgainstAdvance &&
+              editingTransaction?.supplierName &&
+              editingTransaction.supplierName !== editingTransaction.staffName
+                ? editingTransaction.supplierName.slice(0, 120)
+                : selectedStaff.name.slice(0, 120),
+            referenceId:
+              cleanDesignation ||
+              (settledAgainstAdvance ? `Advance Bill (${selectedStaff.name})` : undefined),
           }
         : {};
+    const subAndAdvMeta = {
+      subCategory: cleanSub || undefined,
+      advanceAction,
+    };
     const autoDescription =
       description.trim() ||
       (showEmployeeDesignation && selectedStaff
-        ? `${resolvedCategory} — ${selectedStaff.name}${cleanDesignation ? ` (${cleanDesignation})` : ''}`
-        : `${resolvedCategory} entry`);
+        ? `${resolvedCategory}${cleanSub ? ` (${cleanSub})` : ''} — ${selectedStaff.name}${cleanDesignation ? ` (${cleanDesignation})` : ''}`
+        : `${resolvedCategory}${cleanSub ? ` (${cleanSub})` : ''} entry`);
 
     submitLockRef.current = true;
     setIsSaving(true);
@@ -437,7 +541,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       if (editingTransaction && onUpdateTransaction) {
         await onUpdateTransaction(editingTransaction.id, editingTransaction.version || 1, {
           date,
-          register,
+          register: effectiveRegister,
           type,
           sourceAccount: source,
           targetAccount: target,
@@ -449,12 +553,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           vatPercentage: 0,
           vatAmount: 0,
           ...staffMeta,
+          ...subAndAdvMeta,
         });
       } else {
         await onAddTransaction(
           {
             date,
-            register,
+            register: effectiveRegister,
             type,
             sourceAccount: source,
             targetAccount: target,
@@ -467,6 +572,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             totalPaid: numAmount,
             createdBy: 'User',
             ...staffMeta,
+            ...subAndAdvMeta,
           },
           clientRequestIdRef.current
         );
@@ -689,7 +795,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">Accounting Category / Account</label>
             <select
               value={category}
-              onChange={(e) => { setCategory(e.target.value); setValidationError(''); setSaveError(null); }}
+              onChange={(e) => {
+                setCategory(e.target.value);
+                setSubCategory('');
+                setCustomSubCategory('');
+                setValidationError('');
+                setSaveError(null);
+              }}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
             >
               {availableCategories.map((cat) => (
@@ -709,12 +821,76 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             )}
           </div>
 
+          {type === 'expense' && (
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1">
+                  Expense Sub-Category (Optional)
+                </label>
+                <select
+                  value={subCategory}
+                  onChange={(e) => {
+                    setSubCategory(e.target.value);
+                    if (e.target.value !== CUSTOM_SUBCATEGORY_VALUE) {
+                      setCustomSubCategory('');
+                    }
+                    setValidationError('');
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="">-- General / No Sub-Category --</option>
+                  {availableSubCategories.map((sub) => (
+                    <option key={sub} value={sub}>
+                      {sub}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_SUBCATEGORY_VALUE}>+ Custom Sub-Category...</option>
+                </select>
+                {subCategory === CUSTOM_SUBCATEGORY_VALUE && (
+                  <input
+                    type="text"
+                    placeholder="Enter custom sub-category..."
+                    value={customSubCategory}
+                    onChange={(e) => {
+                      setCustomSubCategory(e.target.value);
+                      setValidationError('');
+                    }}
+                    className="mt-2 w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-medium focus:outline-none focus:border-emerald-500"
+                  />
+                )}
+              </div>
+
+              {!isStaffExpAdvCat && (
+                <label className="flex items-start gap-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2.5 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={settledAgainstAdvance}
+                    onChange={(e) => setSettledAgainstAdvance(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-indigo-300 text-indigo-600"
+                  />
+                  <div>
+                    <span className="font-bold text-indigo-900">
+                      Bill Submitted Against Staff Advance (Non-Cash Drawer)
+                    </span>
+                    <span className="block text-[11px] text-indigo-700 mt-0.5">
+                      Reduces the selected staff member&apos;s pending advance balance without subtracting from cash drawers again.
+                    </span>
+                  </div>
+                </label>
+              )}
+            </div>
+          )}
+
           {showEmployeeDesignation && (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-800 uppercase tracking-wider">
                   <Users className="w-4 h-4 text-emerald-600" />
-                  Employee Details (Staff Salary / Advance)
+                  {settledAgainstAdvance
+                    ? 'Staff Member Submitting Bill Against Advance'
+                    : isStaffExpAdvCat
+                      ? 'Employee Details (Staff Expense Advance)'
+                      : 'Employee Details (Staff Salary / Advance)'}
                 </div>
                 {onSaveStaffMember && staffActionMode === 'none' && (
                   <div className="inline-flex items-center gap-1.5">

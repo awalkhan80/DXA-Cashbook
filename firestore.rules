@@ -124,6 +124,10 @@ service cloud.firestore {
           'supplierName',
           'invoiceNumber',
           'referenceId',
+          'subCategory',
+          'staffName',
+          'advanceAction',
+          'advanceTransactionId',
           'isDuplicate',
           'originalTransactionId',
           'history'
@@ -187,6 +191,10 @@ service cloud.firestore {
         && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 120))
         && (!('invoiceNumber' in data) || (data.invoiceNumber is string && data.invoiceNumber.size() <= 80))
         && (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 80))
+        && (!('subCategory' in data) || (data.subCategory is string && data.subCategory.size() <= 120))
+        && (!('staffName' in data) || (data.staffName is string && data.staffName.size() <= 120))
+        && (!('advanceAction' in data) || (data.advanceAction in ['advance_given', 'bill_against_advance', 'advance_returned']))
+        && (!('advanceTransactionId' in data) || (data.advanceTransactionId is string && data.advanceTransactionId.size() <= 128))
         && (!('isDuplicate' in data) || (data.isDuplicate is bool))
         && (!('originalTransactionId' in data) || (data.originalTransactionId is string && data.originalTransactionId.size() <= 128))
         && (!('history' in data) || (
@@ -442,6 +450,10 @@ service cloud.firestore {
                 'amount',
                 'description',
                 'category',
+                'subCategory',
+                'staffName',
+                'advanceAction',
+                'advanceTransactionId',
                 'vatStatus',
                 'vatPercentage',
                 'vatAmount',

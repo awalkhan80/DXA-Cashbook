@@ -98,6 +98,10 @@ export function calculateBalances(transactions: Transaction[]) {
 
   for (const t of activeTransactions) {
     const amt = Number(t.amount) || 0;
+    const isAdvanceBillSettlement =
+      t.advanceAction === 'bill_against_advance' ||
+      String(t.sourceAccount || '').trim().toLowerCase() === 'staff expense advance';
+
     if (t.register === 'ticket_counter') {
       if (t.type === 'opening_balance' || t.type === 'bank_withdrawal' || t.type === 'receipt' || t.type === 'counter_collection' || t.type === 'surplus') {
         ticketCounterCash += amt;
@@ -115,12 +119,12 @@ export function calculateBalances(transactions: Transaction[]) {
         bankPaymentsTotal += amt;
       }
     } else if (t.register === 'general') {
-      if (t.type === 'expense') {
+      if (t.type === 'expense' && !isAdvanceBillSettlement) {
         ownerCapitalPaidTotal += amt;
       }
     }
 
-    if (t.type === 'expense' && t.register !== 'bank_payment') {
+    if (t.type === 'expense' && t.register !== 'bank_payment' && !isAdvanceBillSettlement) {
       totalExpenses += amt;
     }
     if (t.type === 'counter_collection') {
@@ -190,11 +194,15 @@ export function filterAndSummarizeCashFlow(
     : [];
 
   const scoped = active.filter((t) => {
+    const isAdvanceBillSettlement =
+      t.advanceAction === 'bill_against_advance' ||
+      String(t.sourceAccount || '').trim().toLowerCase() === 'staff expense advance';
+    if (isAdvanceBillSettlement) return false;
     if (register !== 'all' && t.register !== register) return false;
     if (startDate && t.date < startDate) return false;
     if (endDate && t.date > endDate) return false;
     if (q) {
-      const hay = `${t.description || ''} ${t.category || ''} ${t.supplierName || ''} ${t.invoiceNumber || ''}`.toLowerCase();
+      const hay = `${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${t.staffName || ''} ${t.supplierName || ''} ${t.invoiceNumber || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -484,7 +492,13 @@ function splitTransactionsForReport(txs: Transaction[]): {
   totalPayments: number;
 } {
   const active = (Array.isArray(txs) ? txs : [])
-    .filter((t) => t && t.status === 'posted')
+    .filter(
+      (t) =>
+        t &&
+        t.status === 'posted' &&
+        t.advanceAction !== 'bill_against_advance' &&
+        String(t.sourceAccount || '').trim().toLowerCase() !== 'staff expense advance'
+    )
     .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
 
   const receipts: ReportLineItem[] = [];

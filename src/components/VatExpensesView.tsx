@@ -1,8 +1,35 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Transaction } from '../types/accounting';
+import { Account, StaffMember, Transaction } from '../types/accounting';
 import { findDuplicateMatches } from '../utils/accountingEngine';
 import { createClientRequestId } from '../services/firestoreLedger';
-import { ReceiptText, AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
+import {
+  BASE_CHART_OF_ACCOUNTS,
+  STAFF_EXPENSE_ADVANCE_CATEGORY,
+  getExpenseSubCategoryOptions,
+  getMergedCategoryOptions,
+} from '../data/defaultAccounts';
+import { DEFAULT_STAFF_LIST } from '../data/defaultStaff';
+import {
+  buildAdvanceReturnPayload,
+  buildBillAgainstAdvancePayload,
+  buildGiveAdvancePayload,
+  computeStaffAdvanceLedger,
+  isAdvanceGivenTx,
+  isAdvanceReturnedTx,
+  isBillAgainstAdvanceTx,
+} from '../utils/staffExpenseAdvances';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Coins,
+  FileCheck2,
+  Loader2,
+  ReceiptText,
+  RefreshCw,
+  RotateCcw,
+  Users,
+} from 'lucide-react';
 
 interface VatExpensesViewProps {
   transactions: Transaction[];
@@ -10,12 +37,60 @@ interface VatExpensesViewProps {
     tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
     clientRequestId: string
   ) => Promise<void>;
+  chartAccounts?: Account[];
+  staffMembers?: StaffMember[];
 }
 
-export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, onAddTransaction }) => {
-  const [register, setRegister] = useState<'ticket_counter' | 'supermarket'>('ticket_counter');
+type ExpenseEntryMode = 'direct' | 'give_advance' | 'settle_advance';
+type SettlementSubMode = 'submit_bill' | 'return_cash';
+type TableTypeFilter = 'all' | 'direct' | 'advance_given' | 'bill_against_advance' | 'advance_returned';
+
+const CUSTOM_SUBCATEGORY_VALUE = '__custom_sub__';
+const CUSTOM_CATEGORY_VALUE = '__custom_cat__';
+
+export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
+  transactions,
+  onAddTransaction,
+  chartAccounts = BASE_CHART_OF_ACCOUNTS,
+  staffMembers = DEFAULT_STAFF_LIST,
+}) => {
+  const activeStaff = useMemo(
+    () =>
+      (staffMembers.length > 0 ? staffMembers : DEFAULT_STAFF_LIST).filter(
+        (s) => s.active !== false
+      ),
+    [staffMembers]
+  );
+
+  const expenseCategoryOptions = useMemo(
+    () =>
+      getMergedCategoryOptions('expense', chartAccounts).filter(
+        (c) => c !== STAFF_EXPENSE_ADVANCE_CATEGORY
+      ),
+    [chartAccounts]
+  );
+
+  const advanceLedger = useMemo(
+    () => computeStaffAdvanceLedger(transactions, activeStaff),
+    [transactions, activeStaff]
+  );
+
+  const [entryMode, setEntryMode] = useState<ExpenseEntryMode>('direct');
+  const [settlementMode, setSettlementMode] = useState<SettlementSubMode>('submit_bill');
+
+  // Form states
+  const [register, setRegister] = useState<'ticket_counter' | 'supermarket' | 'bank_payment'>(
+    'ticket_counter'
+  );
   const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState('Café Expenses');
+  const [category, setCategory] = useState(expenseCategoryOptions[0] || 'Café Expenses');
+  const [customCategory, setCustomCategory] = useState('');
+  const [subCategory, setSubCategory] = useState('');
+  const [customSubCategory, setCustomSubCategory] = useState('');
+  const [selectedStaffName, setSelectedStaffName] = useState<string>(
+    activeStaff[0]?.name || 'Awal Khan'
+  );
+  const [selectedAdvanceId, setSelectedAdvanceId] = useState<string>('');
   const [supplierName, setSupplierName] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [receiptReference, setReceiptReference] = useState('');
@@ -26,63 +101,299 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  // Staff tracker & list filters
+  const [expandedStaff, setExpandedStaff] = useState<string | null>(null);
+  const [tableFilterType, setTableFilterType] = useState<TableTypeFilter>('all');
+  const [tableFilterCategory, setTableFilterCategory] = useState<string>('all');
+  const [tableFilterSubCategory, setTableFilterSubCategory] = useState<string>('all');
+
   const clientRequestIdRef = useRef<string>(createClientRequestId('exp'));
   const submitLockRef = useRef<boolean>(false);
+
+  const resolvedFormCategory =
+    entryMode === 'give_advance' ||
+    (entryMode === 'settle_advance' && settlementMode === 'return_cash')
+      ? STAFF_EXPENSE_ADVANCE_CATEGORY
+      : category === CUSTOM_CATEGORY_VALUE
+        ? customCategory.trim() || expenseCategoryOptions[0] || 'General Expenses'
+        : category;
+
+  const existingCustomSubCategoriesForCategory = useMemo(() => {
+    const out: string[] = [];
+    for (const t of transactions) {
+      if (!t || t.status !== 'posted' || !t.subCategory) continue;
+      if (
+        String(t.category || '').trim().toLowerCase() ===
+        resolvedFormCategory.trim().toLowerCase()
+      ) {
+        out.push(t.subCategory);
+      }
+    }
+    return out;
+  }, [transactions, resolvedFormCategory]);
+
+  const availableSubCategories = useMemo(
+    () =>
+      getExpenseSubCategoryOptions(
+        resolvedFormCategory,
+        existingCustomSubCategoriesForCategory
+      ),
+    [resolvedFormCategory, existingCustomSubCategoriesForCategory]
+  );
+
+  const effectiveSubCategory =
+    subCategory === CUSTOM_SUBCATEGORY_VALUE
+      ? customSubCategory.trim()
+      : subCategory || availableSubCategories[0] || '';
+
+  const openAdvancesForSelectedStaff = useMemo(() => {
+    return advanceLedger.openAdvanceRecords.filter(
+      (r) => r.staffName.trim().toLowerCase() === selectedStaffName.trim().toLowerCase()
+    );
+  }, [advanceLedger.openAdvanceRecords, selectedStaffName]);
+
+  const selectedStaffSummary = useMemo(() => {
+    return advanceLedger.staffSummaries.find(
+      (s) => s.staffName.trim().toLowerCase() === selectedStaffName.trim().toLowerCase()
+    );
+  }, [advanceLedger.staffSummaries, selectedStaffName]);
+
+  const staffNameOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const s of activeStaff) {
+      const k = s.name.trim().toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        list.push(s.name.trim());
+      }
+    }
+    for (const row of advanceLedger.staffSummaries) {
+      const k = row.staffName.trim().toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        list.push(row.staffName.trim());
+      }
+    }
+    return list;
+  }, [activeStaff, advanceLedger.staffSummaries]);
+
+  const handleCategoryChange = (nextCat: string) => {
+    setCategory(nextCat);
+    const nextResolved =
+      nextCat === CUSTOM_CATEGORY_VALUE ? customCategory.trim() : nextCat;
+    const nextSubs = getExpenseSubCategoryOptions(nextResolved);
+    setSubCategory(nextSubs[0] || '');
+    setCustomSubCategory('');
+    setDupError('');
+  };
+
+  const handleSwitchEntryMode = (nextMode: ExpenseEntryMode) => {
+    setEntryMode(nextMode);
+    setSaveError(null);
+    setDupError('');
+    setAllowDuplicate(false);
+    if (nextMode === 'give_advance') {
+      setSubCategory('Advance Given to Staff');
+      setCustomSubCategory('');
+      if (register === 'bank_payment') setRegister('ticket_counter');
+    } else if (nextMode === 'settle_advance') {
+      setSettlementMode('submit_bill');
+      const firstOpen = advanceLedger.staffSummaries.find(
+        (s) => s.remainingBalance > 0.01
+      );
+      if (firstOpen) {
+        setSelectedStaffName(firstOpen.staffName);
+      }
+      const nextSubs = getExpenseSubCategoryOptions(resolvedFormCategory);
+      setSubCategory(nextSubs[0] || '');
+      setCustomSubCategory('');
+    } else {
+      const nextSubs = getExpenseSubCategoryOptions(resolvedFormCategory);
+      setSubCategory(nextSubs[0] || '');
+      setCustomSubCategory('');
+    }
+  };
+
+  const handleQuickActionForStaff = (
+    staffName: string,
+    mode: SettlementSubMode,
+    advanceId?: string
+  ) => {
+    setEntryMode('settle_advance');
+    setSettlementMode(mode);
+    setSelectedStaffName(staffName);
+    setSelectedAdvanceId(advanceId || '');
+    setSaveError(null);
+    setDupError('');
+    if (mode === 'return_cash') {
+      const summary = advanceLedger.staffSummaries.find(
+        (s) => s.staffName.toLowerCase() === staffName.toLowerCase()
+      );
+      if (summary && summary.remainingBalance > 0) {
+        setAmount(String(summary.remainingBalance));
+      }
+      setRegister('ticket_counter');
+    } else {
+      const nextSubs = getExpenseSubCategoryOptions(
+        category === CUSTOM_CATEGORY_VALUE ? customCategory : category
+      );
+      setSubCategory(nextSubs[0] || '');
+    }
+  };
 
   const duplicateMatches = useMemo(() => {
     const amt = Number(amount) || 0;
     if (amt <= 0) return { exact: [], possible: [] };
+    const candidateRegister =
+      entryMode === 'settle_advance' && settlementMode === 'submit_bill'
+        ? 'general'
+        : register;
+    const candidateType =
+      entryMode === 'settle_advance' && settlementMode === 'return_cash'
+        ? 'receipt'
+        : 'expense';
+
     return findDuplicateMatches(
       {
         date,
-        register,
-        type: 'expense',
+        register: candidateRegister,
+        type: candidateType,
         amount: amt,
-        category,
-        description: description.trim() || `Expense to ${supplierName || category}`,
+        category: resolvedFormCategory,
+        description:
+          description.trim() ||
+          `Expense to ${supplierName || selectedStaffName || resolvedFormCategory}`,
         invoiceNumber: invoiceNumber.trim() || undefined,
         referenceId: receiptReference.trim() || undefined,
       },
       transactions
     );
-  }, [date, register, amount, category, description, supplierName, invoiceNumber, receiptReference, transactions]);
+  }, [
+    amount,
+    entryMode,
+    settlementMode,
+    register,
+    date,
+    resolvedFormCategory,
+    description,
+    supplierName,
+    selectedStaffName,
+    invoiceNumber,
+    receiptReference,
+    transactions,
+  ]);
 
   const dupList = [...duplicateMatches.exact, ...duplicateMatches.possible];
 
-  const submitExpense = async () => {
+  const submitForm = async () => {
     if (submitLockRef.current) return;
-    if (!amount || Number(amount) <= 0) return;
+    const numAmt = Number(amount) || 0;
+    if (numAmt <= 0) return;
 
+    if (
+      entryMode === 'direct' &&
+      category === CUSTOM_CATEGORY_VALUE &&
+      !customCategory.trim()
+    ) {
+      setSaveError('Please enter a custom expense category name.');
+      return;
+    }
+    if (
+      entryMode === 'settle_advance' &&
+      settlementMode === 'submit_bill' &&
+      category === CUSTOM_CATEGORY_VALUE &&
+      !customCategory.trim()
+    ) {
+      setSaveError('Please enter a custom bill category name.');
+      return;
+    }
+    if (subCategory === CUSTOM_SUBCATEGORY_VALUE && !customSubCategory.trim()) {
+      setSaveError('Please enter a custom sub-category name.');
+      return;
+    }
     if (dupList.length > 0 && !allowDuplicate) {
-      setDupError('Duplicate expense alert: tick "Allow posting this duplicate expense" below to proceed.');
+      setDupError(
+        'Duplicate entry alert: tick "Allow posting this duplicate entry" below to proceed.'
+      );
       return;
     }
 
     submitLockRef.current = true;
     setIsSaving(true);
     setSaveError(null);
+
     try {
-      await onAddTransaction(
-        {
+      let payload: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>;
+
+      if (entryMode === 'give_advance') {
+        payload = buildGiveAdvancePayload({
+          date,
+          register,
+          amount: numAmt,
+          staffName: selectedStaffName,
+          subCategory: effectiveSubCategory || 'Advance Given to Staff',
+          description: description.trim(),
+          invoiceNumber,
+          referenceId: receiptReference,
+        });
+      } else if (entryMode === 'settle_advance') {
+        if (settlementMode === 'return_cash') {
+          payload = buildAdvanceReturnPayload({
+            date,
+            register: register === 'supermarket' ? 'supermarket' : 'ticket_counter',
+            amount: numAmt,
+            staffName: selectedStaffName,
+            description: description.trim(),
+            referenceId: receiptReference,
+            advanceTransactionId: selectedAdvanceId || undefined,
+          });
+        } else {
+          payload = buildBillAgainstAdvancePayload({
+            date,
+            amount: numAmt,
+            staffName: selectedStaffName,
+            category: resolvedFormCategory,
+            subCategory: effectiveSubCategory || 'Bills Submitted Against Advance',
+            supplierName,
+            invoiceNumber,
+            referenceId: receiptReference,
+            description: description.trim(),
+            advanceTransactionId: selectedAdvanceId || undefined,
+          });
+        }
+      } else {
+        const srcAccount =
+          register === 'ticket_counter'
+            ? 'Ticket Counter Cash'
+            : register === 'bank_payment'
+              ? 'Company Bank Account'
+              : 'Supermarket Cash';
+        const subText = effectiveSubCategory ? ` (${effectiveSubCategory})` : '';
+        payload = {
           date,
           register,
           type: 'expense',
-          sourceAccount: register === 'ticket_counter' ? 'Ticket Counter Cash' : 'Supermarket Cash',
-          targetAccount: category,
-          amount: Number(amount),
-          description: description || `Expense to ${supplierName || category}`,
-          category,
+          sourceAccount: srcAccount,
+          targetAccount: resolvedFormCategory,
+          amount: numAmt,
+          description:
+            description.trim() ||
+            `${resolvedFormCategory}${subText}${supplierName ? ` — ${supplierName}` : ''}`,
+          category: resolvedFormCategory,
+          subCategory: effectiveSubCategory || undefined,
           vatStatus: 'no_vat',
           vatPercentage: 0,
           vatAmount: 0,
-          totalPaid: Number(amount),
-          supplierName,
-          invoiceNumber,
-          referenceId: receiptReference,
+          totalPaid: numAmt,
+          supplierName: supplierName.trim() || undefined,
+          invoiceNumber: invoiceNumber.trim() || undefined,
+          referenceId: receiptReference.trim() || undefined,
           createdBy: 'User',
-        },
-        clientRequestIdRef.current
-      );
+        };
+      }
+
+      await onAddTransaction(payload, clientRequestIdRef.current);
 
       clientRequestIdRef.current = createClientRequestId('exp');
       setAmount('');
@@ -93,7 +404,9 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
       setAllowDuplicate(false);
       setDupError('');
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to save expense to database.');
+      setSaveError(
+        err instanceof Error ? err.message : 'Failed to save entry to database.'
+      );
     } finally {
       submitLockRef.current = false;
       setIsSaving(false);
@@ -102,93 +415,438 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
 
   const handleExpenseSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void submitExpense();
+    void submitForm();
   };
 
-  const expenseTxs = transactions.filter(t => t.type === 'expense');
+  const expenseAndAdvanceTxs = useMemo(
+    () =>
+      transactions.filter(
+        (t) =>
+          t &&
+          t.status === 'posted' &&
+          (t.type === 'expense' || isAdvanceReturnedTx(t))
+      ),
+    [transactions]
+  );
+
+  const uniqueUsedCategories = useMemo(
+    () =>
+      Array.from(new Set(expenseAndAdvanceTxs.map((t) => t.category).filter(Boolean))).sort(),
+    [expenseAndAdvanceTxs]
+  );
+
+  const uniqueUsedSubCategories = useMemo(
+    () =>
+      Array.from(
+        new Set(expenseAndAdvanceTxs.map((t) => t.subCategory || '').filter(Boolean))
+      ).sort(),
+    [expenseAndAdvanceTxs]
+  );
+
+  const filteredTableTxs = useMemo(() => {
+    return expenseAndAdvanceTxs.filter((t) => {
+      if (tableFilterType === 'advance_given' && !isAdvanceGivenTx(t)) return false;
+      if (tableFilterType === 'bill_against_advance' && !isBillAgainstAdvanceTx(t))
+        return false;
+      if (tableFilterType === 'advance_returned' && !isAdvanceReturnedTx(t)) return false;
+      if (
+        tableFilterType === 'direct' &&
+        (isAdvanceGivenTx(t) || isBillAgainstAdvanceTx(t) || isAdvanceReturnedTx(t))
+      ) {
+        return false;
+      }
+      if (tableFilterCategory !== 'all' && t.category !== tableFilterCategory) return false;
+      if (
+        tableFilterSubCategory !== 'all' &&
+        (t.subCategory || '') !== tableFilterSubCategory
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    expenseAndAdvanceTxs,
+    tableFilterType,
+    tableFilterCategory,
+    tableFilterSubCategory,
+  ]);
+
+  const directExpensesTotal = useMemo(
+    () =>
+      expenseAndAdvanceTxs
+        .filter(
+          (t) =>
+            !isAdvanceGivenTx(t) && !isBillAgainstAdvanceTx(t) && !isAdvanceReturnedTx(t)
+        )
+        .reduce((s, t) => s + (Number(t.amount) || 0), 0),
+    [expenseAndAdvanceTxs]
+  );
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm flex items-center justify-between">
+      {/* Header Banner */}
+      <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
+          <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
             <ReceiptText className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-xl font-bold text-slate-900">Expenses Management</h2>
-            <p className="text-xs text-slate-500">Record operational expenses and petty cash disbursements with proper categories.</p>
+            <h2 className="text-xl font-bold text-slate-900">
+              Expenses, Sub-Categories &amp; Staff Advance Settlement
+            </h2>
+            <p className="text-xs text-slate-500">
+              Categorize operational expenses with sub-categories, issue cash advances to staff, and record bills submitted against those advances.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 text-right">
+          <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2">
+            <div className="text-[11px] font-medium text-slate-500">Direct Expenses</div>
+            <div className="text-sm font-bold text-slate-900">
+              AED {directExpensesTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            </div>
+          </div>
+          <div className="bg-indigo-50 border border-indigo-200 rounded-xl px-3.5 py-2">
+            <div className="text-[11px] font-medium text-indigo-700">Bills vs Advance</div>
+            <div className="text-sm font-bold text-indigo-900">
+              AED{' '}
+              {advanceLedger.totals.totalBillsSubmitted.toLocaleString(undefined, {
+                minimumFractionDigits: 2,
+              })}
+            </div>
+          </div>
+          <div
+            className={`rounded-xl px-3.5 py-2 border ${
+              advanceLedger.totals.totalRemainingWithStaff > 0
+                ? 'bg-amber-50 border-amber-200'
+                : 'bg-emerald-50 border-emerald-200'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-600">Open Staff Advance</div>
+            <div
+              className={`text-sm font-bold ${
+                advanceLedger.totals.totalRemainingWithStaff > 0
+                  ? 'text-amber-800'
+                  : 'text-emerald-700'
+              }`}
+            >
+              AED{' '}
+              {advanceLedger.totals.totalRemainingWithStaff.toLocaleString(undefined, {
+                minimumFractionDigits: 2,
+              })}
+            </div>
           </div>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Expense Form */}
-        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
-          <h3 className="text-base font-bold text-slate-900 mb-4">Record New Expense</h3>
-          <form onSubmit={handleExpenseSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Cash Register</label>
-              <select
-                value={register}
-                onChange={(e) => setRegister(e.target.value as 'ticket_counter' | 'supermarket')}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
-              >
-                <option value="ticket_counter">Ticket Counter Cash</option>
-                <option value="supermarket">Supermarket Cash</option>
-              </select>
-            </div>
+        {/* Left: Entry Form */}
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+          {/* 3-Tab Mode Selector */}
+          <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <button
+              type="button"
+              onClick={() => handleSwitchEntryMode('direct')}
+              className={`px-2.5 py-2 rounded-lg text-xs font-semibold transition text-center ${
+                entryMode === 'direct'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Direct Expense
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchEntryMode('give_advance')}
+              className={`px-2.5 py-2 rounded-lg text-xs font-semibold transition text-center ${
+                entryMode === 'give_advance'
+                  ? 'bg-amber-500 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Give Advance
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchEntryMode('settle_advance')}
+              className={`px-2.5 py-2 rounded-lg text-xs font-semibold transition text-center ${
+                entryMode === 'settle_advance'
+                  ? 'bg-indigo-500 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Submit Bills
+            </button>
+          </div>
 
-            <div>
-              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Accounting Category</label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
-              >
-                <option value="Café Expenses">Café Expenses</option>
-                <option value="Supermarket Expense">Supermarket Expense</option>
-                <option value="Supermarket Petty Cash">Supermarket Petty Cash</option>
-                <option value="Ticket Counter Minus Balance">Ticket Counter Minus Balance</option>
-                <option value="Buggy Petrol">Buggy Petrol</option>
-                <option value="Buggy Station Rent">Buggy Station Rent</option>
-                <option value="Buggy Repair Maintenance">Buggy Repair Maintenance</option>
-                <option value="Studio Expense">Studio Expense</option>
-                <option value="Review">Review</option>
-                <option value="Water">Water</option>
-                <option value="Vegetable">Vegetable</option>
-                <option value="Printing">Printing</option>
-                <option value="Tripa Expense">Tripa Expense</option>
-                <option value="Miscellaneous">Miscellaneous</option>
-              </select>
-            </div>
+          <form onSubmit={handleExpenseSubmit} className="space-y-3.5">
+            {entryMode === 'settle_advance' && (
+              <div className="grid grid-cols-2 gap-2 bg-indigo-50/70 p-2 rounded-xl border border-indigo-200">
+                <button
+                  type="button"
+                  onClick={() => setSettlementMode('submit_bill')}
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    settlementMode === 'submit_bill'
+                      ? 'bg-indigo-500 text-white shadow-sm'
+                      : 'bg-white text-slate-700 border border-slate-200'
+                  }`}
+                >
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                  Submit Bills
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettlementMode('return_cash')}
+                  className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    settlementMode === 'return_cash'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-white text-slate-700 border border-slate-200'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Return Cash
+                </button>
+              </div>
+            )}
 
-            <div>
-              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Expense Amount (AED)</label>
-              <input
-                type="number"
-                step="0.01"
-                placeholder="0.00"
-                value={amount}
-                onChange={(e) => { setAmount(e.target.value); setSaveError(null); }}
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+            {/* Staff selector for Give Advance / Submit Bills */}
+            {(entryMode === 'give_advance' || entryMode === 'settle_advance') && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Staff Member
+                  </label>
+                  <select
+                    value={selectedStaffName}
+                    onChange={(e) => {
+                      setSelectedStaffName(e.target.value);
+                      setSelectedAdvanceId('');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm font-semibold text-slate-900 focus:outline-none focus:border-emerald-500"
+                  >
+                    {staffNameOptions.map((name) => {
+                      const row = advanceLedger.staffSummaries.find(
+                        (s) => s.staffName.toLowerCase() === name.toLowerCase()
+                      );
+                      const balText =
+                        row && Math.abs(row.remainingBalance) >= 0.01
+                          ? ` — Open AED ${row.remainingBalance.toFixed(2)}`
+                          : '';
+                      return (
+                        <option key={name} value={name}>
+                          {name}
+                          {balText}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
 
-            <div>
-              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Supplier Name</label>
-              <input
-                type="text"
-                placeholder="Supplier or vendor..."
-                value={supplierName}
-                onChange={(e) => setSupplierName(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+                {entryMode === 'settle_advance' && selectedStaffSummary && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-2">
+                    <span className="text-slate-600">
+                      Given: <strong className="text-slate-900">AED {selectedStaffSummary.advanceGiven.toFixed(2)}</strong> &bull;
+                      Bills: <strong className="text-indigo-700">AED {selectedStaffSummary.billsSubmitted.toFixed(2)}</strong>
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        selectedStaffSummary.remainingBalance > 0
+                          ? 'text-amber-700'
+                          : selectedStaffSummary.remainingBalance < 0
+                            ? 'text-rose-700'
+                            : 'text-emerald-700'
+                      }`}
+                    >
+                      Balance: AED {selectedStaffSummary.remainingBalance.toFixed(2)}
+                    </span>
+                  </div>
+                )}
+
+                {entryMode === 'settle_advance' && openAdvancesForSelectedStaff.length > 0 && (
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                      Apply Against Advance
+                    </label>
+                    <select
+                      value={selectedAdvanceId}
+                      onChange={(e) => setSelectedAdvanceId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="">Auto-Apply FIFO (Oldest Open Advance)</option>
+                      {openAdvancesForSelectedStaff.map((adv) => (
+                        <option key={adv.tx.id} value={adv.tx.id}>
+                          {adv.tx.date} — Given AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
+                          {adv.remainingBalance.toFixed(2)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Cash Register selector when money physically leaves or re-enters drawer */}
+            {(entryMode === 'direct' ||
+              entryMode === 'give_advance' ||
+              (entryMode === 'settle_advance' && settlementMode === 'return_cash')) && (
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                  {entryMode === 'settle_advance' && settlementMode === 'return_cash'
+                    ? 'Deposit Returned Cash Into'
+                    : 'Cash Register / Source'}
+                </label>
+                <select
+                  value={register}
+                  onChange={(e) =>
+                    setRegister(
+                      e.target.value as 'ticket_counter' | 'supermarket' | 'bank_payment'
+                    )
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="ticket_counter">Ticket Counter Cash</option>
+                  <option value="supermarket">Supermarket Cash</option>
+                  {!(entryMode === 'settle_advance' && settlementMode === 'return_cash') && (
+                    <option value="bank_payment">Bank Payment</option>
+                  )}
+                </select>
+              </div>
+            )}
+
+            {entryMode === 'settle_advance' && settlementMode === 'submit_bill' && (
+              <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 text-xs text-indigo-900">
+                <div className="font-bold">Paid From Staff Advance (No Double Cash Deduction)</div>
+                <div className="text-[11px] text-indigo-700 mt-0.5">
+                  Records the actual bill category &amp; sub-category and reduces{' '}
+                  <strong>{selectedStaffName}</strong>&apos;s pending advance balance without subtracting from Cash Drawers again.
+                </div>
+              </div>
+            )}
+
+            {/* Category & Sub-Category */}
+            {(entryMode === 'direct' ||
+              (entryMode === 'settle_advance' && settlementMode === 'submit_bill')) && (
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                  {entryMode === 'settle_advance' ? 'Bill Expense Category' : 'Accounting Category'}
+                </label>
+                <select
+                  value={category}
+                  onChange={(e) => handleCategoryChange(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
+                >
+                  {expenseCategoryOptions.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_CATEGORY_VALUE}>+ Custom Category...</option>
+                </select>
+                {category === CUSTOM_CATEGORY_VALUE && (
+                  <input
+                    type="text"
+                    placeholder="Enter custom category name..."
+                    value={customCategory}
+                    onChange={(e) => setCustomCategory(e.target.value)}
+                    className="mt-2 w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
+                  />
+                )}
+              </div>
+            )}
+
+            {!(entryMode === 'settle_advance' && settlementMode === 'return_cash') && (
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                  Expense Sub-Category
+                </label>
+                <select
+                  value={subCategory || availableSubCategories[0] || ''}
+                  onChange={(e) => {
+                    setSubCategory(e.target.value);
+                    if (e.target.value !== CUSTOM_SUBCATEGORY_VALUE) {
+                      setCustomSubCategory('');
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
+                >
+                  {availableSubCategories.map((sub) => (
+                    <option key={sub} value={sub}>
+                      {sub}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_SUBCATEGORY_VALUE}>+ Custom Sub-Category...</option>
+                </select>
+                {subCategory === CUSTOM_SUBCATEGORY_VALUE && (
+                  <input
+                    type="text"
+                    placeholder="Type custom sub-category (e.g. Fuel Advance, Uniform, Generator)..."
+                    value={customSubCategory}
+                    onChange={(e) => setCustomSubCategory(e.target.value)}
+                    className="mt-2 w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
+                  />
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Invoice #</label>
+                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                  Amount (AED)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  placeholder="0.00"
+                  value={amount}
+                  onChange={(e) => {
+                    setAmount(e.target.value);
+                    setSaveError(null);
+                  }}
+                  required
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-semibold focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                  Date
+                </label>
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => {
+                    setDate(e.target.value);
+                    setSaveError(null);
+                  }}
+                  required
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            {entryMode !== 'give_advance' &&
+              !(entryMode === 'settle_advance' && settlementMode === 'return_cash') && (
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                    Supplier / Shop Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Supplier or vendor on bill..."
+                    value={supplierName}
+                    onChange={(e) => setSupplierName(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                  Bill / Invoice #
+                </label>
                 <input
                   type="text"
                   placeholder="INV-001"
@@ -198,7 +856,9 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Receipt Ref</label>
+                <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                  Receipt Ref
+                </label>
                 <input
                   type="text"
                   placeholder="REF-99"
@@ -210,23 +870,23 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
             </div>
 
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Date</label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => { setDate(e.target.value); setSaveError(null); }}
-                required
-                className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Description</label>
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">
+                Description / Notes
+              </label>
               <input
                 type="text"
-                placeholder="Expense particulars..."
+                placeholder={
+                  entryMode === 'give_advance'
+                    ? 'Purpose of advance (e.g. Fuel & kitchen items)...'
+                    : entryMode === 'settle_advance'
+                      ? 'Bill items or settlement note...'
+                      : 'Expense particulars...'
+                }
                 value={description}
-                onChange={(e) => { setDescription(e.target.value); setSaveError(null); }}
+                onChange={(e) => {
+                  setDescription(e.target.value);
+                  setSaveError(null);
+                }}
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -237,19 +897,23 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <div className="flex-1 min-w-0">
                     <div className="font-bold text-amber-900">
-                      Duplicate Expense Alert ({dupList.length} match)
+                      Duplicate Alert ({dupList.length} match)
                     </div>
                     <div className="text-[11px] text-amber-800 mt-0.5">
-                      {dupList[0].date} &bull; {dupList[0].description} &mdash; AED {(Number(dupList[0].amount) || 0).toFixed(2)}
+                      {dupList[0].date} &bull; {dupList[0].description} &mdash; AED{' '}
+                      {(Number(dupList[0].amount) || 0).toFixed(2)}
                     </div>
                     <label className="flex items-center mt-2 font-semibold text-amber-900 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={allowDuplicate}
-                        onChange={(e) => { setAllowDuplicate(e.target.checked); setDupError(''); }}
+                        onChange={(e) => {
+                          setAllowDuplicate(e.target.checked);
+                          setDupError('');
+                        }}
                         className="mr-2 w-4 h-4 rounded border-amber-400 text-amber-600"
                       />
-                      Allow posting this duplicate expense
+                      Allow posting this duplicate entry
                     </label>
                   </div>
                 </div>
@@ -267,7 +931,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
                 <div className="font-bold">{saveError}</div>
                 <button
                   type="button"
-                  onClick={() => void submitExpense()}
+                  onClick={() => void submitForm()}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold"
                 >
                   <RefreshCw className="w-3.5 h-3.5" /> Retry Save
@@ -278,43 +942,364 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({ transactions, 
             <button
               type="submit"
               disabled={isSaving}
-              className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-semibold text-sm transition shadow-md inline-flex items-center justify-center gap-2"
+              className={`w-full py-3 rounded-xl text-white font-semibold text-sm transition shadow-md inline-flex items-center justify-center gap-2 disabled:opacity-60 ${
+                entryMode === 'give_advance'
+                  ? 'bg-amber-600 hover:bg-amber-500'
+                  : entryMode === 'settle_advance'
+                    ? settlementMode === 'return_cash'
+                      ? 'bg-emerald-600 hover:bg-emerald-500'
+                      : 'bg-indigo-500 hover:bg-indigo-600'
+                    : 'bg-rose-600 hover:bg-rose-500'
+              }`}
             >
               {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
-              {isSaving ? 'Saving...' : 'Post Expense Entry'}
+              {isSaving
+                ? 'Saving...'
+                : entryMode === 'give_advance'
+                  ? `Issue Advance to ${selectedStaffName}`
+                  : entryMode === 'settle_advance'
+                    ? settlementMode === 'return_cash'
+                      ? `Record Cash Returned by ${selectedStaffName}`
+                      : `Post Bill Against ${selectedStaffName}'s Advance`
+                    : 'Post Expense Entry'}
             </button>
           </form>
         </div>
 
-        {/* Expense List */}
-        <div className="lg:col-span-2 bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
-          <h3 className="text-base font-bold text-slate-900 mb-4">Recorded Expenses</h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-100 text-slate-400 font-medium text-xs">
-                  <th className="pb-3">Date</th>
-                  <th className="pb-3">Category</th>
-                  <th className="pb-3">Description</th>
-                  <th className="pb-3 text-right">Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-50">
-                {expenseTxs.map(t => (
-                  <tr key={t.id} className="hover:bg-slate-50/50">
-                    <td className="py-3 font-mono text-xs text-slate-600">{t.date}</td>
-                    <td className="py-3 font-medium text-slate-900">{t.category}</td>
-                    <td className="py-3 text-slate-600 text-xs">{t.description}</td>
-                    <td className="py-3 text-right font-semibold text-rose-600">AED {t.totalPaid.toLocaleString()}</td>
+        {/* Right: Staff Advance Settlement Tracker + Recorded Expenses Table */}
+        <div className="lg:col-span-2 space-y-6">
+          {/* Staff Expense Advance Tracker */}
+          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                  <Coins className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Staff Expense Advance &amp; Bill Settlement Tracker
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Track cash given to staff and bills or unspent cash submitted against it.
+                  </p>
+                </div>
+              </div>
+              <div className="text-xs font-semibold text-slate-600">
+                {advanceLedger.totals.activeHoldersCount} Open Staff Balance(s)
+              </div>
+            </div>
+
+            {advanceLedger.staffSummaries.length === 0 ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-center text-xs text-slate-500">
+                No staff expense advances recorded yet. Use <strong>Give Advance</strong> on the left to issue expense cash to a staff member and settle bills later.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-slate-400 font-semibold text-[11px] uppercase">
+                      <th className="pb-2.5">Staff Member</th>
+                      <th className="pb-2.5 text-right">Advance Given</th>
+                      <th className="pb-2.5 text-right">Bills Submitted</th>
+                      <th className="pb-2.5 text-right">Cash Returned</th>
+                      <th className="pb-2.5 text-right">Remaining Balance</th>
+                      <th className="pb-2.5 text-right">Quick Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {advanceLedger.staffSummaries.map((row) => {
+                      const isExpanded = expandedStaff === row.staffName;
+                      const isOpen = row.remainingBalance > 0.01;
+                      const isOver = row.remainingBalance < -0.01;
+                      return (
+                        <React.Fragment key={row.staffName}>
+                          <tr className="hover:bg-slate-50/70">
+                            <td className="py-3 font-semibold text-slate-900">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedStaff(isExpanded ? null : row.staffName)
+                                }
+                                className="inline-flex items-center gap-1.5 text-left hover:text-indigo-600"
+                              >
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                                )}
+                                <Users className="w-3.5 h-3.5 text-slate-400" />
+                                <span>{row.staffName}</span>
+                              </button>
+                            </td>
+                            <td className="py-3 text-right font-mono text-slate-700">
+                              AED {row.advanceGiven.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="py-3 text-right font-mono text-indigo-700">
+                              AED {row.billsSubmitted.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="py-3 text-right font-mono text-emerald-700">
+                              AED {row.cashReturned.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="py-3 text-right font-mono font-bold">
+                              <span
+                                className={
+                                  isOpen
+                                    ? 'text-amber-700'
+                                    : isOver
+                                      ? 'text-rose-600'
+                                      : 'text-emerald-700'
+                                }
+                              >
+                                AED {row.remainingBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              </span>
+                            </td>
+                            <td className="py-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuickActionForStaff(row.staffName, 'submit_bill')
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-semibold border border-indigo-200 transition"
+                                >
+                                  + Bill
+                                </button>
+                                {isOpen && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleQuickActionForStaff(row.staffName, 'return_cash')
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold border border-emerald-200 transition"
+                                  >
+                                    Return Cash
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr>
+                              <td colSpan={6} className="bg-slate-50/90 px-4 py-3">
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                                  <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5">
+                                    <div className="font-bold text-slate-700 uppercase text-[10px]">
+                                      Advances Issued ({row.advances.length})
+                                    </div>
+                                    {row.advances.map((adv) => (
+                                      <div
+                                        key={adv.tx.id}
+                                        className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 last:border-0"
+                                      >
+                                        <div className="min-w-0">
+                                          <span className="font-mono text-slate-500 mr-1.5">
+                                            {adv.tx.date}
+                                          </span>
+                                          <span className="text-slate-800 truncate">
+                                            {adv.tx.description}
+                                          </span>
+                                        </div>
+                                        <div className="text-right shrink-0 font-mono">
+                                          <span className="font-bold text-slate-900">
+                                            AED {adv.advanceAmount.toFixed(2)}
+                                          </span>
+                                          <span className="block text-[10px] text-amber-700">
+                                            Rem: AED {adv.remainingBalance.toFixed(2)}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5">
+                                    <div className="font-bold text-slate-700 uppercase text-[10px]">
+                                      Submitted Bills &amp; Returns ({row.bills.length + row.returns.length})
+                                    </div>
+                                    {row.bills.length === 0 && row.returns.length === 0 ? (
+                                      <div className="text-slate-400 py-2">
+                                        No bills or cash returns recorded yet.
+                                      </div>
+                                    ) : (
+                                      <>
+                                        {row.bills.map((b) => (
+                                          <div
+                                            key={b.id}
+                                            className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 last:border-0"
+                                          >
+                                            <div className="min-w-0">
+                                              <span className="font-mono text-slate-500 mr-1.5">
+                                                {b.date}
+                                              </span>
+                                              <span className="font-semibold text-slate-800">
+                                                {b.category}
+                                              </span>
+                                              {b.subCategory && (
+                                                <span className="text-indigo-700 ml-1">
+                                                  / {b.subCategory}
+                                                </span>
+                                              )}
+                                              {b.invoiceNumber && (
+                                                <span className="text-slate-500 ml-1">
+                                                  (#{b.invoiceNumber})
+                                                </span>
+                                              )}
+                                            </div>
+                                            <span className="font-mono font-bold text-indigo-700 shrink-0">
+                                              AED {(Number(b.amount) || 0).toFixed(2)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                        {row.returns.map((r) => (
+                                          <div
+                                            key={r.id}
+                                            className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 last:border-0"
+                                          >
+                                            <div className="min-w-0">
+                                              <span className="font-mono text-slate-500 mr-1.5">
+                                                {r.date}
+                                              </span>
+                                              <span className="font-semibold text-emerald-700">
+                                                Cash Returned ({r.register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket'})
+                                              </span>
+                                            </div>
+                                            <span className="font-mono font-bold text-emerald-700 shrink-0">
+                                              AED {(Number(r.amount) || 0).toFixed(2)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Recorded Expenses List */}
+          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <h3 className="text-base font-bold text-slate-900">Recorded Expenses</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={tableFilterType}
+                  onChange={(e) => setTableFilterType(e.target.value as TableTypeFilter)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <option value="all">All Entry Types</option>
+                  <option value="direct">Direct Cash/Bank Expenses</option>
+                  <option value="advance_given">Staff Advances Given</option>
+                  <option value="bill_against_advance">Bills Against Advance</option>
+                  <option value="advance_returned">Advance Cash Returned</option>
+                </select>
+                <select
+                  value={tableFilterCategory}
+                  onChange={(e) => setTableFilterCategory(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <option value="all">All Categories</option>
+                  {uniqueUsedCategories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={tableFilterSubCategory}
+                  onChange={(e) => setTableFilterSubCategory(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  <option value="all">All Sub-Categories</option>
+                  {uniqueUsedSubCategories.map((sc) => (
+                    <option key={sc} value={sc}>
+                      {sc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-100 text-slate-400 font-medium text-xs">
+                    <th className="pb-3">Date</th>
+                    <th className="pb-3">Category / Sub-Category</th>
+                    <th className="pb-3">Source / Staff</th>
+                    <th className="pb-3">Description</th>
+                    <th className="pb-3 text-right">Amount</th>
                   </tr>
-                ))}
-                {expenseTxs.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="py-8 text-center text-slate-400">No expenses recorded yet.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-50">
+                  {filteredTableTxs.map((t) => {
+                    const isBillVsAdv = isBillAgainstAdvanceTx(t);
+                    const isAdvGiven = isAdvanceGivenTx(t);
+                    const isAdvReturn = isAdvanceReturnedTx(t);
+                    return (
+                      <tr key={t.id} className="hover:bg-slate-50/50">
+                        <td className="py-3 font-mono text-xs text-slate-600 whitespace-nowrap">
+                          {t.date}
+                        </td>
+                        <td className="py-3">
+                          <div className="font-medium text-slate-900">{t.category}</div>
+                          {t.subCategory && (
+                            <div className="text-[11px] font-medium text-indigo-700">
+                              {t.subCategory}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 text-xs">
+                          {isBillVsAdv ? (
+                            <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200">
+                              Advance Bill: {t.staffName || t.supplierName || 'Staff'}
+                            </span>
+                          ) : isAdvGiven ? (
+                            <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-semibold border border-amber-200">
+                              Advance: {t.staffName || t.supplierName || 'Staff'}
+                            </span>
+                          ) : isAdvReturn ? (
+                            <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
+                              Cash Returned: {t.staffName || t.supplierName || 'Staff'}
+                            </span>
+                          ) : (
+                            <span className="text-slate-600">
+                              {t.register === 'ticket_counter'
+                                ? 'Ticket Counter'
+                                : t.register === 'bank_payment'
+                                  ? 'Bank Payment'
+                                  : 'Supermarket'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 text-slate-600 text-xs">{t.description}</td>
+                        <td
+                          className={`py-3 text-right font-semibold whitespace-nowrap ${
+                            isAdvReturn ? 'text-emerald-600' : 'text-rose-600'
+                          }`}
+                        >
+                          {isAdvReturn ? '+' : ''}AED{' '}
+                          {t.totalPaid.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredTableTxs.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-400">
+                        No expenses recorded matching filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>

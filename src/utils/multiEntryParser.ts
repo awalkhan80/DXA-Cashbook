@@ -27,6 +27,7 @@ export const CATEGORY_OPTIONS_BY_TYPE: Record<TransactionType, string[]> = {
     'Printing & Stationery',
     'Staff Salary',
     'Staff Advance',
+    'Staff Expense Advance',
     'Staff Salary & Advances',
     'Staff Sales Commission',
     'Marketing & Customer Reviews',
@@ -396,7 +397,13 @@ export function resolveDoubleEntryAccounts(
   let sourceAccount = registerCash;
   let targetAccount = resolvedCategory;
 
-  if (register === 'bank_payment') {
+  if (
+    type === 'expense' &&
+    String(existingSourceAccount || '').trim().toLowerCase() === 'staff expense advance'
+  ) {
+    sourceAccount = 'Staff Expense Advance';
+    targetAccount = resolvedCategory;
+  } else if (register === 'bank_payment') {
     sourceAccount = existingSourceAccount || 'Company Bank Account';
     targetAccount = resolvedCategory;
   } else if (type === 'bank_withdrawal') {

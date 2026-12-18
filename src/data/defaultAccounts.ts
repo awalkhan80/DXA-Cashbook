@@ -8,6 +8,7 @@ export const BASE_CHART_OF_ACCOUNTS: Account[] = [
   { id: 'acc_company_bank', name: 'Company Bank Account', type: 'asset', register: 'bank_payment', active: true },
   { id: 'acc_staff_salary', name: 'Staff Salary', type: 'expense', register: 'general', active: true },
   { id: 'acc_staff_advance', name: 'Staff Advance', type: 'expense', register: 'general', active: true },
+  { id: 'acc_staff_exp_advance', name: 'Staff Expense Advance', type: 'expense', register: 'general', active: true },
   { id: 'acc_buggy_fuel', name: 'Buggy Fuel & Petrol', type: 'expense', register: 'ticket_counter', active: true },
   { id: 'acc_buggy_rent', name: 'Buggy Station Rent', type: 'expense', register: 'ticket_counter', active: true },
   { id: 'acc_buggy_rev', name: 'Buggy Rent Revenue', type: 'revenue', register: 'ticket_counter', active: true },
@@ -15,6 +16,178 @@ export const BASE_CHART_OF_ACCOUNTS: Account[] = [
   { id: 'acc_sm_op_exp', name: 'Supermarket Operating Expense', type: 'expense', register: 'supermarket', active: true },
   { id: 'acc_owner_draw', name: 'Owner Personal Drawings - Faran', type: 'equity', register: 'ticket_counter', active: true },
 ];
+
+export const STAFF_EXPENSE_ADVANCE_CATEGORY = 'Staff Expense Advance';
+
+export const EXPENSE_SUBCATEGORIES_BY_CATEGORY: Record<string, string[]> = {
+  'Staff Expense Advance': [
+    'Advance Given to Staff',
+    'Bills Submitted Against Advance',
+    'Unspent Advance Returned',
+    'Excess Spent Reimbursement',
+  ],
+  'Staff Advances & Withdrawals': [
+    'Advance Given to Staff',
+    'Bills Submitted Against Advance',
+    'Unspent Advance Returned',
+    'Staff Withdrawal (Bill Pending)',
+  ],
+  'Café Expenses': [
+    'Vegetables & Kitchen Items',
+    'Milk, Coffee & Tea',
+    'Bread, Buns & Snacks',
+    'Disposable Cups & Packaging',
+    'Café Equipment & Maintenance',
+    'Water & Ice',
+  ],
+  'Supermarket Operating Expense': [
+    'Stock & Inventory Purchase',
+    'Cleaning Supplies & Tissues',
+    'Beverages & Cigarettes',
+    'Bags & Packaging',
+    'Counter & Display Maintenance',
+    'Petty Cash Purchases',
+  ],
+  'Supermarket Expense': [
+    'Stock & Inventory Purchase',
+    'Cleaning Supplies & Tissues',
+    'Petty Cash Purchases',
+    'Other Supermarket Expense',
+  ],
+  'Supermarket Petty Cash': [
+    'Daily Store Supplies',
+    'Staff Refreshments',
+    'Small Repairs & Misc',
+  ],
+  'Buggy Fuel & Petrol': [
+    'Quad / Buggy Petrol',
+    'Diesel Fuel',
+    'Engine Oil & Lubricants',
+    'Generator Fuel',
+  ],
+  'Buggy Petrol': [
+    'Quad / Buggy Petrol',
+    'Diesel Fuel',
+    'Engine Oil & Lubricants',
+  ],
+  'Buggy Repairs & Maintenance': [
+    'Spare Parts & Belts',
+    'Tyres & Tubes',
+    'Workshop Labor & Service',
+    'Welding & Chassis Repair',
+    'Electrical & Battery',
+  ],
+  'Buggy Repair Maintenance': [
+    'Spare Parts & Belts',
+    'Tyres & Tubes',
+    'Workshop Labor & Service',
+  ],
+  'Buggy Station Rent': [
+    'Monthly Station Rent',
+    'Advance Rent Payment',
+    'Rent Balance Payback',
+  ],
+  'Buggy Station Rent (Advance)': ['Advance Rent Payment'],
+  'Buggy Station Rent (Payback)': ['Rent Payback / Settlement'],
+  'Buggy Station Maintenance': [
+    'Camp & Track Upkeep',
+    'Lighting & Generator',
+    'Safety Gear & Helmets',
+  ],
+  'Photo Studio Supplies': [
+    'Printer Paper & Ink Rolls',
+    'Photo Folders & Frames',
+    'Camera & Studio Repairs',
+  ],
+  'Studio Expense': [
+    'Printer Paper & Ink Rolls',
+    'Photo Folders & Frames',
+    'Studio Upkeep',
+  ],
+  'Utilities & Water': [
+    'Drinking Water',
+    'Water Tanker Supply',
+    'Electricity / DEWA',
+    'Internet & Telecom',
+  ],
+  'Printing & Stationery': [
+    'Ticket & Voucher Books',
+    'Signage & Banners',
+    'Office Stationery',
+  ],
+  'Staff Salary': [
+    'Monthly Basic Salary',
+    'Overtime & Bonus',
+    'Settlement Payout',
+  ],
+  'Staff Advance': [
+    'Salary Deduction Advance',
+    'Expense Advance (Bills Against)',
+  ],
+  'Marketing & Customer Reviews': [
+    'Customer Review Incentives',
+    'Guide & Commission Promo',
+    'Social Media & Marketing',
+  ],
+  'Recovery & Towing Charges': [
+    'Desert Buggy Recovery',
+    'External Towing Truck',
+  ],
+  'Tripa Vehicle Expense': [
+    'Tripa Car Payment',
+    'Tripa Fuel',
+    'Tripa Repairs & Service',
+  ],
+  Water: ['Drinking Water', 'Water Tanker Supply', 'Café / Camp Water'],
+  Vegetable: ['Café Vegetables', 'Kitchen & Camp Produce'],
+  Printing: ['Tickets & Receipt Books', 'Banners & Flyers', 'Office Printing'],
+  Review: ['Customer Review Payout', 'Staff Review Bonus'],
+  Miscellaneous: ['Advance Pending Bills', 'Petty Sundries', 'Staff Welfare', 'Other Expense'],
+  'General Expenses': ['Advance Pending Bills', 'Petty Cash Sundries', 'Camp Maintenance', 'Other Expense'],
+};
+
+const DEFAULT_FALLBACK_SUBCATEGORIES = [
+  'Direct Purchase / Bill Paid',
+  'Advance Given to Staff',
+  'Bills Submitted Against Advance',
+  'Petty Cash Misc',
+];
+
+export function getExpenseSubCategoryOptions(
+  category: string,
+  extraSubCategories: string[] = []
+): string[] {
+  const cleanCat = String(category || '').trim();
+  const exact = EXPENSE_SUBCATEGORIES_BY_CATEGORY[cleanCat];
+  let base: string[] = exact ? [...exact] : [];
+
+  if (base.length === 0 && cleanCat) {
+    const lower = cleanCat.toLowerCase();
+    const matchedKey = Object.keys(EXPENSE_SUBCATEGORIES_BY_CATEGORY).find(
+      (k) => k.toLowerCase() === lower
+    );
+    if (matchedKey) {
+      base = [...EXPENSE_SUBCATEGORIES_BY_CATEGORY[matchedKey]];
+    }
+  }
+
+  if (base.length === 0) {
+    base = [...DEFAULT_FALLBACK_SUBCATEGORIES];
+  }
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of [...base, ...extraSubCategories]) {
+    const trimmed = String(item || '').trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
 
 export function mergeChartOfAccounts(savedAccounts: Account[]): Account[] {
   const byId = new Map<string, Account>();
@@ -66,5 +239,14 @@ export function isSalaryOrAdvanceCategory(category: string): boolean {
     c === 'staff salary & advances' ||
     c.includes('salary') ||
     c.includes('staff advance')
+  );
+}
+
+export function isExpenseAdvanceCategory(category: string): boolean {
+  const c = String(category || '').trim().toLowerCase();
+  return (
+    c === 'staff expense advance' ||
+    c === 'staff advances & withdrawals' ||
+    c.includes('expense advance')
   );
 }

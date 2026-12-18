@@ -179,6 +179,11 @@ const VALID_TYPES = new Set<TransactionType>([
 ]);
 
 const VALID_VAT_STATUS = new Set<VatStatus>(['included', 'excluded', 'no_vat', 'unknown']);
+const VALID_ADVANCE_ACTIONS = new Set<'advance_given' | 'bill_against_advance' | 'advance_returned'>([
+  'advance_given',
+  'bill_against_advance',
+  'advance_returned',
+]);
 
 function clampNumber(val: unknown, min: number, max: number, fallback = 0): number {
   const num = Number(val);
@@ -315,6 +320,21 @@ export function firestoreDocToTransaction(
   if (typeof data.referenceId === 'string' && data.referenceId) {
     tx.referenceId = data.referenceId;
   }
+  if (typeof data.subCategory === 'string' && data.subCategory) {
+    tx.subCategory = data.subCategory;
+  }
+  if (typeof data.staffName === 'string' && data.staffName) {
+    tx.staffName = data.staffName;
+  }
+  if (
+    typeof data.advanceAction === 'string' &&
+    VALID_ADVANCE_ACTIONS.has(data.advanceAction as NonNullable<Transaction['advanceAction']>)
+  ) {
+    tx.advanceAction = data.advanceAction as Transaction['advanceAction'];
+  }
+  if (typeof data.advanceTransactionId === 'string' && data.advanceTransactionId) {
+    tx.advanceTransactionId = data.advanceTransactionId;
+  }
   if (typeof data.isDuplicate === 'boolean') {
     tx.isDuplicate = data.isDuplicate;
   }
@@ -398,6 +418,19 @@ function buildCreateDocumentPayload(
 
   const referenceId = sanitizeStr(raw.referenceId, 80, '');
   if (referenceId) payload.referenceId = referenceId;
+
+  const subCategory = sanitizeStr(raw.subCategory, 120, '');
+  if (subCategory) payload.subCategory = subCategory;
+
+  const staffName = sanitizeStr(raw.staffName, 120, '');
+  if (staffName) payload.staffName = staffName;
+
+  if (raw.advanceAction && VALID_ADVANCE_ACTIONS.has(raw.advanceAction)) {
+    payload.advanceAction = raw.advanceAction;
+  }
+
+  const advanceTransactionId = sanitizeStr(raw.advanceTransactionId, 128, '');
+  if (advanceTransactionId) payload.advanceTransactionId = advanceTransactionId;
 
   if (typeof raw.isDuplicate === 'boolean') {
     payload.isDuplicate = raw.isDuplicate;
@@ -520,6 +553,41 @@ function buildUpdateDocumentPatch(
       updateData.referenceId = val;
     } else if (existing.referenceId) {
       updateData.referenceId = deleteField();
+    }
+  }
+
+  if ('subCategory' in patch) {
+    const val = sanitizeStr(patch.subCategory, 120, '');
+    if (val) {
+      updateData.subCategory = val;
+    } else if (existing.subCategory) {
+      updateData.subCategory = deleteField();
+    }
+  }
+
+  if ('staffName' in patch) {
+    const val = sanitizeStr(patch.staffName, 120, '');
+    if (val) {
+      updateData.staffName = val;
+    } else if (existing.staffName) {
+      updateData.staffName = deleteField();
+    }
+  }
+
+  if ('advanceAction' in patch) {
+    if (patch.advanceAction && VALID_ADVANCE_ACTIONS.has(patch.advanceAction)) {
+      updateData.advanceAction = patch.advanceAction;
+    } else if (existing.advanceAction) {
+      updateData.advanceAction = deleteField();
+    }
+  }
+
+  if ('advanceTransactionId' in patch) {
+    const val = sanitizeStr(patch.advanceTransactionId, 128, '');
+    if (val) {
+      updateData.advanceTransactionId = val;
+    } else if (existing.advanceTransactionId) {
+      updateData.advanceTransactionId = deleteField();
     }
   }
 

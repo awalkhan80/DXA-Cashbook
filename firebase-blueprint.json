@@ -114,6 +114,29 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "subCategory": {
+          "type": "string",
+          "description": "Optional expense or accounting sub-category.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "staffName": {
+          "type": "string",
+          "description": "Optional staff member name for advances, bill settlements, or payroll.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "advanceAction": {
+          "type": "string",
+          "description": "Optional staff advance lifecycle classification.",
+          "enum": ["advance_given", "bill_against_advance", "advance_returned"]
+        },
+        "advanceTransactionId": {
+          "type": "string",
+          "description": "Optional reference to the original staff advance transaction ID.",
+          "minLength": 0,
+          "maxLength": 128
+        },
         "vatStatus": {
           "type": "string",
           "description": "UAE VAT classification.",

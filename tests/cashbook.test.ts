@@ -13,10 +13,18 @@ import {
 } from '../src/data/defaultStaff';
 import {
   BASE_CHART_OF_ACCOUNTS,
+  STAFF_EXPENSE_ADVANCE_CATEGORY,
+  getExpenseSubCategoryOptions,
   getMergedCategoryOptions,
   isSalaryOrAdvanceCategory,
   mergeChartOfAccounts,
 } from '../src/data/defaultAccounts';
+import {
+  buildAdvanceReturnPayload,
+  buildBillAgainstAdvancePayload,
+  buildGiveAdvancePayload,
+  computeStaffAdvanceLedger,
+} from '../src/utils/staffExpenseAdvances';
 import {
   COUNTER_DEFINITIONS,
   buildCounterSalesCsv,
@@ -873,6 +881,114 @@ test('findDuplicateCounterSaleRecord blocks same-date double entry per counter w
   // Allows editing the existing record itself, but blocks switching it onto another existing counter on same date
   assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-17', 'supermarket', 'cs_sm_1'), undefined);
   assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-17', 'juice', 'cs_sm_1')?.id, 'cs_ju_0');
+});
+
+test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent cash double-deduction', () => {
+  const fuelSubs = getExpenseSubCategoryOptions('Buggy Fuel & Petrol', ['Desert Tour Petrol']);
+  assert.ok(fuelSubs.includes('Quad / Buggy Petrol'));
+  assert.ok(fuelSubs.includes('Desert Tour Petrol'));
+
+  const advSubs = getExpenseSubCategoryOptions(STAFF_EXPENSE_ADVANCE_CATEGORY);
+  assert.ok(advSubs.includes('Advance Given to Staff'));
+  assert.ok(advSubs.includes('Bills Submitted Against Advance'));
+
+  const makePosted = (
+    id: string,
+    payload: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>
+  ): Transaction => ({
+    ...payload,
+    id,
+    timestamp: '2026-12-18T10:00:00Z',
+    status: 'posted',
+    journalEntries: [{ debitAccount: payload.targetAccount, creditAccount: payload.sourceAccount, amount: payload.amount }],
+  });
+
+  // 1. Opening Ticket Counter Cash = 1000
+  const opening: Transaction = {
+    ...INITIAL_TRANSACTIONS[0],
+    id: 'open_tc_1',
+    date: '2026-12-18',
+    register: 'ticket_counter',
+    type: 'opening_balance',
+    amount: 1000,
+    totalPaid: 1000,
+    status: 'posted',
+  };
+
+  // 2. Give AED 500 advance to Noman Khan from Ticket Counter Cash
+  const advTx = makePosted(
+    'adv_1',
+    buildGiveAdvancePayload({
+      date: '2026-12-18',
+      register: 'ticket_counter',
+      amount: 500,
+      staffName: 'Noman Khan',
+    })
+  );
+
+  // 3. Noman submits two bills (AED 180 Fuel + AED 120 Café) against his AED 500 advance
+  const bill1 = makePosted(
+    'bill_1',
+    buildBillAgainstAdvancePayload({
+      date: '2026-12-19',
+      amount: 180,
+      staffName: 'Noman Khan',
+      category: 'Buggy Fuel & Petrol',
+      subCategory: 'Quad / Buggy Petrol',
+      supplierName: 'ENOC',
+      invoiceNumber: 'INV-441',
+      advanceTransactionId: 'adv_1',
+    })
+  );
+
+  const bill2 = makePosted(
+    'bill_2',
+    buildBillAgainstAdvancePayload({
+      date: '2026-12-19',
+      amount: 120,
+      staffName: 'Noman Khan',
+      category: 'Café Expenses',
+      subCategory: 'Vegetables & Kitchen Items',
+      supplierName: 'Fresh Mart',
+      invoiceNumber: 'INV-442',
+      advanceTransactionId: 'adv_1',
+    })
+  );
+
+  const beforeReturnBal = calculateBalances([opening, advTx, bill1, bill2]);
+  // Ticket Counter Cash MUST remain 500 (1000 - 500), NOT 200!
+  assert.equal(beforeReturnBal.ticketCounterCash, 500);
+  assert.equal(beforeReturnBal.ownerCapitalPaidTotal, 0);
+  assert.equal(beforeReturnBal.totalExpenses, 500);
+
+  const ledgerMid = computeStaffAdvanceLedger([opening, advTx, bill1, bill2]);
+  assert.equal(ledgerMid.staffSummaries.length, 1);
+  assert.equal(ledgerMid.staffSummaries[0].staffName, 'Noman Khan');
+  assert.equal(ledgerMid.staffSummaries[0].advanceGiven, 500);
+  assert.equal(ledgerMid.staffSummaries[0].billsSubmitted, 300);
+  assert.equal(ledgerMid.staffSummaries[0].remainingBalance, 200);
+
+  // 4. Noman returns remaining AED 200 cash to Ticket Counter
+  const retTx = makePosted(
+    'ret_1',
+    buildAdvanceReturnPayload({
+      date: '2026-12-20',
+      register: 'ticket_counter',
+      amount: 200,
+      staffName: 'Noman Khan',
+      advanceTransactionId: 'adv_1',
+    })
+  );
+
+  const afterReturnBal = calculateBalances([opening, advTx, bill1, bill2, retTx]);
+  // Ticket Counter Cash = 1000 - 500 + 200 = 700 (exact net expense of 300)
+  assert.equal(afterReturnBal.ticketCounterCash, 700);
+
+  const ledgerFinal = computeStaffAdvanceLedger([opening, advTx, bill1, bill2, retTx]);
+  assert.equal(ledgerFinal.staffSummaries[0].cashReturned, 200);
+  assert.equal(ledgerFinal.staffSummaries[0].remainingBalance, 0);
+  assert.equal(ledgerFinal.totals.totalRemainingWithStaff, 0);
+  assert.equal(ledgerFinal.totals.activeHoldersCount, 0);
 });
 
 

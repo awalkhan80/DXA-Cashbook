@@ -1575,6 +1575,8 @@ export default function App() {
           <VatExpensesView
             transactions={transactions}
             onAddTransaction={handleAddTransaction}
+            chartAccounts={chartAccounts}
+            staffMembers={staffMembers}
           />
         )}
 

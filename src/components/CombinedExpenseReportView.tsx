@@ -1,71 +1,229 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Transaction } from '../types/accounting';
-import { ReceiptText, Calendar, Filter, Download, FileSpreadsheet, Tag } from 'lucide-react';
+import { ReceiptText, Calendar, Download, Tag, Layers } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import {
+  computeStaffAdvanceLedger,
+  isAdvanceGivenTx,
+  isBillAgainstAdvanceTx,
+} from '../utils/staffExpenseAdvances';
 
 interface CombinedExpenseReportViewProps {
   transactions: Transaction[];
 }
 
-export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps> = ({ transactions }) => {
+export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps> = ({
+  transactions,
+}) => {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [selectedSubCategory, setSelectedSubCategory] = useState('all');
   const [selectedRegister, setSelectedRegister] = useState('all');
 
-  const expenseTransactions = transactions.filter(t => t.type === 'expense' && t.status === 'posted');
+  const expenseTransactions = useMemo(
+    () => transactions.filter((t) => t.type === 'expense' && t.status === 'posted'),
+    [transactions]
+  );
 
-  const categories = Array.from(new Set(expenseTransactions.map(t => t.category)));
+  const categories = useMemo(
+    () => Array.from(new Set(expenseTransactions.map((t) => t.category))).sort(),
+    [expenseTransactions]
+  );
 
-  const filteredExpenses = expenseTransactions.filter(t => {
-    if (selectedCategory !== 'all' && t.category !== selectedCategory) return false;
-    if (selectedRegister !== 'all' && t.register !== selectedRegister) return false;
-    if (startDate && t.date < startDate) return false;
-    if (endDate && t.date > endDate) return false;
-    return true;
-  });
+  const subCategories = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          expenseTransactions
+            .filter(
+              (t) => selectedCategory === 'all' || t.category === selectedCategory
+            )
+            .map((t) => t.subCategory || '')
+            .filter(Boolean)
+        )
+      ).sort(),
+    [expenseTransactions, selectedCategory]
+  );
 
-  const totalExpenseAmount = filteredExpenses.reduce((acc, t) => acc + t.totalPaid, 0);
+  const filteredExpenses = useMemo(
+    () =>
+      expenseTransactions.filter((t) => {
+        if (selectedCategory !== 'all' && t.category !== selectedCategory) return false;
+        if (
+          selectedSubCategory !== 'all' &&
+          (t.subCategory || '') !== selectedSubCategory
+        ) {
+          return false;
+        }
+        if (selectedRegister !== 'all' && t.register !== selectedRegister) return false;
+        if (startDate && t.date < startDate) return false;
+        if (endDate && t.date > endDate) return false;
+        return true;
+      }),
+    [
+      expenseTransactions,
+      selectedCategory,
+      selectedSubCategory,
+      selectedRegister,
+      startDate,
+      endDate,
+    ]
+  );
+
+  const directCashAndBankTotal = useMemo(
+    () =>
+      filteredExpenses
+        .filter((t) => !isBillAgainstAdvanceTx(t) && !isAdvanceGivenTx(t))
+        .reduce((acc, t) => acc + t.totalPaid, 0),
+    [filteredExpenses]
+  );
+
+  const advanceGivenTotal = useMemo(
+    () =>
+      filteredExpenses
+        .filter((t) => isAdvanceGivenTx(t))
+        .reduce((acc, t) => acc + t.totalPaid, 0),
+    [filteredExpenses]
+  );
+
+  const settledBillsTotal = useMemo(
+    () =>
+      filteredExpenses
+        .filter((t) => isBillAgainstAdvanceTx(t))
+        .reduce((acc, t) => acc + t.totalPaid, 0),
+    [filteredExpenses]
+  );
+
+  const advanceLedger = useMemo(
+    () => computeStaffAdvanceLedger(transactions),
+    [transactions]
+  );
+
+  // Total operational expenses = direct expenses + settled bills against advances
+  const totalOperationalExpenseAmount = directCashAndBankTotal + settledBillsTotal;
 
   // Group by date for Daily Expense Report
-  const dailyMap: { [date: string]: { total: number; count: number; items: Transaction[] } } = {};
-  filteredExpenses.forEach(t => {
+  const dailyMap: {
+    [date: string]: {
+      total: number;
+      cashOutTotal: number;
+      billSettledTotal: number;
+      count: number;
+      items: Transaction[];
+    };
+  } = {};
+  filteredExpenses.forEach((t) => {
     if (!dailyMap[t.date]) {
-      dailyMap[t.date] = { total: 0, count: 0, items: [] };
+      dailyMap[t.date] = {
+        total: 0,
+        cashOutTotal: 0,
+        billSettledTotal: 0,
+        count: 0,
+        items: [],
+      };
     }
     dailyMap[t.date].total += t.totalPaid;
+    if (isBillAgainstAdvanceTx(t)) {
+      dailyMap[t.date].billSettledTotal += t.totalPaid;
+    } else {
+      dailyMap[t.date].cashOutTotal += t.totalPaid;
+    }
     dailyMap[t.date].count += 1;
     dailyMap[t.date].items.push(t);
   });
 
   const dailySortedDates = Object.keys(dailyMap).sort().reverse();
 
-  // Group by category
+  // Group by category + sub-category
   const categoryMap: { [cat: string]: number } = {};
-  filteredExpenses.forEach(t => {
+  const subCategoryMap: {
+    [key: string]: { category: string; subCategory: string; amount: number; count: number };
+  } = {};
+
+  filteredExpenses.forEach((t) => {
     categoryMap[t.category] = (categoryMap[t.category] || 0) + t.totalPaid;
+    const subLabel = t.subCategory || 'General / Unspecified';
+    const compositeKey = `${t.category}|||${subLabel}`;
+    if (!subCategoryMap[compositeKey]) {
+      subCategoryMap[compositeKey] = {
+        category: t.category,
+        subCategory: subLabel,
+        amount: 0,
+        count: 0,
+      };
+    }
+    subCategoryMap[compositeKey].amount += t.totalPaid;
+    subCategoryMap[compositeKey].count += 1;
   });
+
+  const sortedSubCategoryRows = Object.values(subCategoryMap).sort(
+    (a, b) => b.amount - a.amount
+  );
+
+  const totalFilteredRaw = filteredExpenses.reduce((acc, t) => acc + t.totalPaid, 0);
 
   const handleExportCombinedReport = () => {
     const wb = XLSX.utils.book_new();
-    const rows = filteredExpenses.map(t => ({
+    const rows = filteredExpenses.map((t) => ({
       Date: t.date,
       Register:
         t.register === 'ticket_counter'
           ? 'Ticket Counter'
           : t.register === 'bank_payment'
             ? 'Bank Payment'
-            : 'Supermarket',
+            : t.register === 'general'
+              ? isBillAgainstAdvanceTx(t)
+                ? 'Staff Advance Settlement'
+                : 'General / Owner'
+              : 'Supermarket',
       Category: t.category,
+      'Sub-Category': t.subCategory || 'General',
+      'Advance Status': isBillAgainstAdvanceTx(t)
+        ? `Bill vs Advance (${t.staffName || 'Staff'})`
+        : isAdvanceGivenTx(t)
+          ? `Advance Given (${t.staffName || t.supplierName || 'Staff'})`
+          : 'Direct Expense',
       Description: t.description,
       Supplier: t.supplierName || 'N/A',
       'Invoice #': t.invoiceNumber || 'N/A',
-      'Total Paid (AED)': t.totalPaid
+      'Total Paid (AED)': t.totalPaid,
     }));
 
     const ws = XLSX.utils.json_to_sheet(rows);
     XLSX.utils.book_append_sheet(wb, ws, 'Combined Expenses');
-    XLSX.writeFile(wb, `Combined_Expense_Report_${new Date().toISOString().split('T')[0]}.xlsx`);
+
+    const subRows = sortedSubCategoryRows.map((s) => ({
+      Category: s.category,
+      'Sub-Category': s.subCategory,
+      Entries: s.count,
+      'Total Amount (AED)': Number(s.amount.toFixed(2)),
+    }));
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(subRows),
+      'Sub-Category Summary'
+    );
+
+    if (advanceLedger.staffSummaries.length > 0) {
+      const advRows = advanceLedger.staffSummaries.map((a) => ({
+        'Staff Name': a.staffName,
+        'Advance Given (AED)': a.advanceGiven,
+        'Bills Submitted (AED)': a.billsSubmitted,
+        'Cash Returned (AED)': a.cashReturned,
+        'Open Balance With Staff (AED)': a.remainingBalance,
+      }));
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(advRows),
+        'Staff Advances'
+      );
+    }
+
+    XLSX.writeFile(
+      wb,
+      `Combined_Expense_Report_${new Date().toISOString().split('T')[0]}.xlsx`
+    );
   };
 
   return (
@@ -77,8 +235,12 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
             <ReceiptText className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-xl font-bold text-slate-900">Combined Expense & Daily Report</h2>
-            <p className="text-xs text-slate-500">Comprehensive daily and category-wise expense aggregation across Ticket Counter & Supermarket.</p>
+            <h2 className="text-xl font-bold text-slate-900">
+              Combined Expense &amp; Sub-Category Report
+            </h2>
+            <p className="text-xs text-slate-500">
+              Daily, category, sub-category, and staff advance bill settlement aggregation across registers.
+            </p>
           </div>
         </div>
 
@@ -91,9 +253,11 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
       </div>
 
       {/* Filter Toolbar */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div>
-          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">Start Date</label>
+          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">
+            Start Date
+          </label>
           <input
             type="date"
             value={startDate}
@@ -103,7 +267,9 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
         </div>
 
         <div>
-          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">End Date</label>
+          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">
+            End Date
+          </label>
           <input
             type="date"
             value={endDate}
@@ -113,41 +279,119 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
         </div>
 
         <div>
-          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">Category</label>
+          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">
+            Category
+          </label>
           <select
             value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
+            onChange={(e) => {
+              setSelectedCategory(e.target.value);
+              setSelectedSubCategory('all');
+            }}
             className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-none focus:border-emerald-500"
           >
             <option value="all">All Categories</option>
-            {categories.map(c => <option key={c} value={c}>{c}</option>)}
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
           </select>
         </div>
 
         <div>
-          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">Register</label>
+          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">
+            Sub-Category
+          </label>
+          <select
+            value={selectedSubCategory}
+            onChange={(e) => setSelectedSubCategory(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-none focus:border-emerald-500"
+          >
+            <option value="all">All Sub-Categories</option>
+            {subCategories.map((sc) => (
+              <option key={sc} value={sc}>
+                {sc}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">
+            Source / Register
+          </label>
           <select
             value={selectedRegister}
             onChange={(e) => setSelectedRegister(e.target.value)}
             className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-none focus:border-emerald-500"
           >
-            <option value="all">All Registers</option>
+            <option value="all">All Sources</option>
             <option value="ticket_counter">Ticket Counter</option>
             <option value="supermarket">Supermarket</option>
             <option value="bank_payment">Bank Payments</option>
+            <option value="general">Staff Advance Settlements / General</option>
           </select>
         </div>
       </div>
 
       {/* Summary Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
-          <span className="text-xs font-medium text-slate-500">Total Filtered Expenses</span>
-          <div className="text-2xl font-bold text-rose-600 mt-2">AED {totalExpenseAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
+          <span className="text-xs font-medium text-slate-500">
+            Actual Operational Expenses (Direct + Bills)
+          </span>
+          <div className="text-2xl font-bold text-rose-600 mt-2">
+            AED{' '}
+            {totalOperationalExpenseAmount.toLocaleString(undefined, {
+              minimumFractionDigits: 2,
+            })}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            Direct: {directCashAndBankTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })} + Settled Bills:{' '}
+            {settledBillsTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+          </div>
         </div>
+
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
-          <span className="text-xs font-medium text-slate-500">Transaction Count</span>
-          <div className="text-2xl font-bold text-slate-900 mt-2">{filteredExpenses.length} Entries</div>
+          <span className="text-xs font-medium text-slate-500">
+            Staff Advances Issued (Filtered)
+          </span>
+          <div className="text-2xl font-bold text-amber-600 mt-2">
+            AED{' '}
+            {advanceGivenTotal.toLocaleString(undefined, {
+              minimumFractionDigits: 2,
+            })}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            Cash disbursed to staff for expense purchases
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+          <span className="text-xs font-medium text-slate-500">
+            Open Unsettled Staff Advance Balance
+          </span>
+          <div className="text-2xl font-bold text-indigo-600 mt-2">
+            AED{' '}
+            {advanceLedger.totals.totalRemainingWithStaff.toLocaleString(undefined, {
+              minimumFractionDigits: 2,
+            })}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {advanceLedger.totals.activeHoldersCount} staff member(s) holding pending balance
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+          <span className="text-xs font-medium text-slate-500">Filtered Entries</span>
+          <div className="text-2xl font-bold text-slate-900 mt-2">
+            {filteredExpenses.length} Entries
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            Gross Entry Sum: AED{' '}
+            {totalFilteredRaw.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+          </div>
         </div>
       </div>
 
@@ -157,7 +401,9 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
           <h3 className="text-base font-bold text-slate-900 flex items-center">
             <Calendar className="w-4 h-4 mr-2 text-rose-600" /> Daily Expense Report Summary
           </h3>
-          <span className="text-xs text-slate-400 font-mono">{dailySortedDates.length} Active Days</span>
+          <span className="text-xs text-slate-400 font-mono">
+            {dailySortedDates.length} Active Days
+          </span>
         </div>
 
         <div className="overflow-x-auto">
@@ -166,7 +412,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
               <tr className="bg-slate-50 border-b border-slate-100 text-slate-400 font-semibold text-xs uppercase tracking-wider">
                 <th className="py-3 px-4">Date</th>
                 <th className="py-3 px-4 text-center">Entries</th>
-                <th className="py-3 px-4">Particulars / Suppliers</th>
+                <th className="py-3 px-4">Particulars / Sub-Categories</th>
                 <th className="py-3 px-4 text-right">Daily Total (AED)</th>
               </tr>
             </thead>
@@ -178,21 +424,32 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
                   </td>
                 </tr>
               ) : (
-                dailySortedDates.map(date => {
+                dailySortedDates.map((date) => {
                   const day = dailyMap[date];
                   return (
                     <tr key={date} className="hover:bg-slate-50/50">
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-700">{date}</td>
+                      <td className="py-3.5 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">
+                        {date}
+                      </td>
                       <td className="py-3.5 px-4 text-center">
-                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-semibold">
                           {day.count}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-xs text-slate-600">
-                        {day.items.map(i => i.description).join(', ')}
+                        {day.items
+                          .map((i) =>
+                            i.subCategory
+                              ? `${i.description} [${i.subCategory}]`
+                              : i.description
+                          )
+                          .join(', ')}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-bold text-rose-600 font-mono">
-                        AED {day.total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      <td className="py-3.5 px-4 text-right font-bold text-rose-600 font-mono whitespace-nowrap">
+                        AED{' '}
+                        {day.total.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                        })}
                       </td>
                     </tr>
                   );
@@ -203,29 +460,87 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
         </div>
       </div>
 
-      {/* Category Breakdown Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100">
-          <h3 className="text-base font-bold text-slate-900 flex items-center">
-            <Tag className="w-4 h-4 mr-2 text-indigo-600" /> Expense Breakdown by Category
-          </h3>
+      {/* Category & Sub-Category Breakdown */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-100">
+            <h3 className="text-base font-bold text-slate-900 flex items-center">
+              <Tag className="w-4 h-4 mr-2 text-indigo-600" /> Expense Breakdown by Category
+            </h3>
+          </div>
+
+          <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {Object.entries(categoryMap)
+              .sort((a, b) => b[1] - a[1])
+              .map(([cat, amt]) => (
+                <div
+                  key={cat}
+                  className="bg-slate-50 p-4 rounded-xl border border-slate-100 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-600 truncate">{cat}</div>
+                    <div className="text-base font-bold text-slate-900 mt-1">
+                      AED {amt.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                  <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold text-xs shrink-0">
+                    {Math.round((amt / (totalFilteredRaw || 1)) * 100)}%
+                  </div>
+                </div>
+              ))}
+            {Object.keys(categoryMap).length === 0 && (
+              <div className="col-span-full py-6 text-center text-slate-400">
+                No categories found.
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {Object.entries(categoryMap).map(([cat, amt]) => (
-            <div key={cat} className="bg-slate-50 p-4 rounded-xl border border-slate-100 flex items-center justify-between">
-              <div>
-                <div className="text-xs font-medium text-slate-500">{cat}</div>
-                <div className="text-lg font-bold text-slate-900 mt-1">AED {amt.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
-              </div>
-              <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold text-xs">
-                {Math.round((amt / (totalExpenseAmount || 1)) * 100)}%
-              </div>
-            </div>
-          ))}
-          {Object.keys(categoryMap).length === 0 && (
-            <div className="col-span-full py-6 text-center text-slate-400">No categories found.</div>
-          )}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-100">
+            <h3 className="text-base font-bold text-slate-900 flex items-center">
+              <Layers className="w-4 h-4 mr-2 text-emerald-600" /> Breakdown by Sub-Category
+            </h3>
+          </div>
+
+          <div className="overflow-x-auto max-h-96">
+            <table className="w-full text-left text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-100 text-slate-400 font-semibold text-[11px] uppercase">
+                  <th className="py-2.5 px-4">Category</th>
+                  <th className="py-2.5 px-4">Sub-Category</th>
+                  <th className="py-2.5 px-4 text-center">Count</th>
+                  <th className="py-2.5 px-4 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sortedSubCategoryRows.map((row) => (
+                  <tr
+                    key={`${row.category}-${row.subCategory}`}
+                    className="hover:bg-slate-50/70"
+                  >
+                    <td className="py-2.5 px-4 font-medium text-slate-800">
+                      {row.category}
+                    </td>
+                    <td className="py-2.5 px-4 font-semibold text-indigo-700">
+                      {row.subCategory}
+                    </td>
+                    <td className="py-2.5 px-4 text-center text-slate-500">{row.count}</td>
+                    <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                      AED {row.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                ))}
+                {sortedSubCategoryRows.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-8 text-center text-slate-400">
+                      No sub-categories found.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
