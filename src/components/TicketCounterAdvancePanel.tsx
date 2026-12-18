@@ -21,6 +21,7 @@ import {
 import { createClientRequestId } from '../services/firestoreLedger';
 import {
   Coins,
+  Edit3,
   FileCheck2,
   Loader2,
   Plus,
@@ -38,6 +39,7 @@ interface TicketCounterAdvancePanelProps {
     tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
     clientRequestId: string
   ) => Promise<void>;
+  onOpenEditModal?: (tx: Transaction) => void;
 }
 
 type PanelActionMode = 'none' | 'give_advance' | 'submit_bill' | 'return_cash';
@@ -51,6 +53,7 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
   chartAccounts = BASE_CHART_OF_ACCOUNTS,
   staffExpenseAdvances = [],
   onAddTransaction,
+  onOpenEditModal,
 }) => {
   const activeStaff = useMemo(
     () =>
@@ -871,14 +874,46 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
                       <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
                         {adv.subCategory}
                       </span>
-                      {adv.bills.length > 0 && (
+                      {(adv.bills.length > 0 || adv.returns.length > 0) && (
                         <div className="mt-1 space-y-0.5">
                           {adv.bills.map((b) => (
                             <div
                               key={b.id}
-                              className="text-[10px] text-indigo-700 font-medium"
+                              className="flex items-center gap-1 text-[10px] text-indigo-700 font-medium"
                             >
-                              - {b.subCategory || b.category}: AED {(Number(b.amount) || 0).toFixed(2)}
+                              <span>
+                                - {b.subCategory || b.category}: AED {(Number(b.amount) || 0).toFixed(2)}
+                              </span>
+                              {onOpenEditModal && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEditModal(b)}
+                                  title="Edit bill entry"
+                                  className="p-0.5 rounded hover:bg-indigo-100 text-indigo-600"
+                                >
+                                  <Edit3 className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                          {adv.returns.map((r) => (
+                            <div
+                              key={r.id}
+                              className="flex items-center gap-1 text-[10px] text-emerald-700 font-medium"
+                            >
+                              <span>
+                                + Returned: AED {(Number(r.amount) || 0).toFixed(2)}
+                              </span>
+                              {onOpenEditModal && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEditModal(r)}
+                                  title="Edit cash return entry"
+                                  className="p-0.5 rounded hover:bg-emerald-100 text-emerald-600"
+                                >
+                                  <Edit3 className="w-2.5 h-2.5" />
+                                </button>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -921,26 +956,39 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                      {adv.remainingBalance > 0.005 ? (
-                        <div className="inline-flex items-center gap-1">
+                      <div className="inline-flex items-center gap-1">
+                        {onOpenEditModal && transactions.some((t) => t.id === adv.id) && (
                           <button
                             type="button"
-                            onClick={() => openMode('submit_bill', adv.id)}
-                            className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                            onClick={() => onOpenEditModal(transactions.find((t) => t.id === adv.id)!)}
+                            title="Edit advance entry"
+                            className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold border border-slate-200"
                           >
-                            + Deduct Bill
+                            <Edit3 className="w-2.5 h-2.5" />
+                            Edit
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openMode('return_cash', adv.id)}
-                            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
-                          >
-                            Return
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-[11px] font-semibold text-emerald-700">Cleared</span>
-                      )}
+                        )}
+                        {adv.remainingBalance > 0.005 ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openMode('submit_bill', adv.id)}
+                              className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                            >
+                              + Deduct Bill
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openMode('return_cash', adv.id)}
+                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
+                            >
+                              Return
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-emerald-700 ml-1">Cleared</span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

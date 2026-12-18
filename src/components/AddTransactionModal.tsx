@@ -16,6 +16,7 @@ import {
   STAFF_EXPENSE_ADVANCE_CATEGORY,
   getExpenseSubCategoryOptions,
   getMergedCategoryOptions,
+  isDamageChargeCategory,
   isExpenseAdvanceCategory,
   isSalaryOrAdvanceCategory,
 } from '../data/defaultAccounts';
@@ -163,11 +164,24 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setDate(editingTransaction.date || new Date().toISOString().split('T')[0]);
       setAllowNegative(true);
 
-      const matchedStaff = activeStaff.find(
-        (s) =>
-          s.name.trim().toLowerCase() ===
-          String(editingTransaction.staffName || editingTransaction.supplierName || '').trim().toLowerCase()
-      );
+      const explicitStaffKey = String(
+        editingTransaction.staffName || editingTransaction.supplierName || ''
+      )
+        .trim()
+        .toLowerCase();
+      const descLower = String(editingTransaction.description || '').toLowerCase();
+      const matchedStaff =
+        (explicitStaffKey
+          ? activeStaff.find((s) => s.name.trim().toLowerCase() === explicitStaffKey)
+          : undefined) ||
+        activeStaff.find((s) => {
+          const full = s.name.trim().toLowerCase();
+          return Boolean(full) && descLower.includes(full);
+        }) ||
+        activeStaff.find((s) => {
+          const first = s.name.trim().split(/\s+/)[0]?.toLowerCase() || '';
+          return first.length >= 4 && descLower.includes(first);
+        });
       if (matchedStaff) {
         setSelectedStaffId(matchedStaff.id);
         setStaffDesignation(editingTransaction.referenceId || matchedStaff.designation || '');
@@ -340,9 +354,25 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         : subCategory
       : '';
   const isStaffExpAdvCat = isExpenseAdvanceCategory(resolvedCategory);
+  const isDamageChargeCat = isDamageChargeCategory(resolvedCategory);
+  const isAnyAdvanceCat =
+    !isStaffExpAdvCat &&
+    type === 'expense' &&
+    resolvedCategory.trim().toLowerCase().includes('advance');
+  const resolvedSubLower = resolvedSubCategory.trim().toLowerCase();
+  const isAdvSubGiven =
+    type === 'expense' &&
+    (resolvedSubLower === 'advance given to staff' ||
+      resolvedSubLower === 'excess spent reimbursement');
+  const isAdvSubBill =
+    type === 'expense' && resolvedSubLower === 'bills submitted against advance';
+  const isAdvSubReturn = resolvedSubLower === 'unspent advance returned';
+  const isStaffExpAdvFlow = isStaffExpAdvCat || isAdvSubGiven || isAdvSubBill || isAdvSubReturn;
   const showEmployeeDesignation =
     isSalaryOrAdvanceCategory(resolvedCategory) ||
-    isStaffExpAdvCat ||
+    isDamageChargeCat ||
+    isAnyAdvanceCat ||
+    isStaffExpAdvFlow ||
     (type === 'expense' && settledAgainstAdvance);
   const selectedStaff =
     activeStaff.find((s) => s.id === selectedStaffId) || activeStaff[0] || null;
@@ -357,10 +387,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     );
   }, [advanceLedger.openAdvanceRecords, selectedStaff]);
   const requiresAdvanceId =
-    (type === 'expense' && settledAgainstAdvance) ||
-    (type === 'expense' &&
-      isStaffExpAdvCat &&
-      resolvedSubCategory.trim().toLowerCase() === 'bills submitted against advance') ||
+    (type === 'expense' && (settledAgainstAdvance || isAdvSubBill)) ||
+    isAdvSubReturn ||
     (type === 'receipt' && isStaffExpAdvCat);
   const effectiveAdvanceId = useMemo(() => {
     if (!requiresAdvanceId) return '';
@@ -532,14 +560,14 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
-    const effectiveRegister =
-      type === 'expense' && settledAgainstAdvance ? 'general' : register;
+    const isBillSettleMode = type === 'expense' && (settledAgainstAdvance || isAdvSubBill);
+    const effectiveRegister = isBillSettleMode ? 'general' : register;
 
     const { sourceAccount: source, targetAccount: target } = resolveDoubleEntryAccounts(
       effectiveRegister,
       type,
       resolvedCategory,
-      type === 'expense' && settledAgainstAdvance
+      isBillSettleMode
         ? STAFF_EXPENSE_ADVANCE_CATEGORY
         : effectiveRegister === 'general'
           ? 'Capital From Owner'
@@ -549,13 +577,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     const cleanDesignation = staffDesignation.trim().slice(0, 80);
     const cleanSub = resolvedSubCategory.trim().slice(0, 120);
     const advanceAction: Transaction['advanceAction'] | undefined =
-      type === 'expense' && settledAgainstAdvance
+      isBillSettleMode
         ? 'bill_against_advance'
-        : type === 'expense' && isStaffExpAdvCat
+        : type === 'expense' && (isStaffExpAdvCat || isAdvSubGiven)
           ? cleanSub.toLowerCase() === 'bills submitted against advance'
             ? 'bill_against_advance'
             : 'advance_given'
-          : type === 'receipt' && isStaffExpAdvCat
+          : isAdvSubReturn || (type === 'receipt' && isStaffExpAdvCat)
             ? 'advance_returned'
             : undefined;
 
@@ -920,7 +948,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                 )}
               </div>
 
-              {!isStaffExpAdvCat && (
+              {!isStaffExpAdvCat && !isAdvSubGiven && !isAdvSubBill && !isAdvSubReturn && (
                 <label className="flex items-start gap-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2.5 cursor-pointer text-xs">
                   <input
                     type="checkbox"
@@ -946,11 +974,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-800 uppercase tracking-wider">
                   <Users className="w-4 h-4 text-emerald-600" />
-                  {settledAgainstAdvance
+                  {settledAgainstAdvance || isAdvSubBill
                     ? 'Staff Member Submitting Bill Against Advance'
-                    : isStaffExpAdvCat
-                      ? 'Employee Details (Staff Expense Advance)'
-                      : 'Employee Details (Staff Salary / Advance)'}
+                    : isDamageChargeCat && !isStaffExpAdvFlow
+                      ? 'Employee Details (Damage Charge)'
+                      : isStaffExpAdvFlow
+                        ? 'Employee Details (Office Expense Advance)'
+                        : 'Employee Details (Staff Salary / Advance)'}
                 </div>
                 {onSaveStaffMember && staffActionMode === 'none' && (
                   <div className="inline-flex items-center gap-1.5">
@@ -1148,24 +1178,66 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                 </div>
               )}
 
-              {!requiresAdvanceId && isStaffExpAdvCat && selectedStaff && (() => {
+              {!requiresAdvanceId && (isStaffExpAdvFlow || isDamageChargeCat) && selectedStaff && (() => {
                 const empSummary = advanceLedger.staffSummaries.find(
                   (s) => s.staffName.trim().toLowerCase() === selectedStaff.name.trim().toLowerCase()
                 );
+                if (!isStaffExpAdvFlow && !empSummary) return null;
+                const advPaid = empSummary?.advanceGiven || 0;
+                const billsDed = empSummary?.billsSubmitted || 0;
+                const returned = empSummary?.cashReturned || 0;
                 const currentBal = empSummary?.remainingBalance || 0;
                 const enteredAmt = Math.max(0, numAmountPreview || 0);
-                const nextBal = Math.round((currentBal + enteredAmt) * 100) / 100;
+                const isEditingSameAdvance = Boolean(
+                  editingTransaction &&
+                    empSummary?.advances.some((a) => a.id === editingTransaction.id)
+                );
+                const prevAmt = isEditingSameAdvance ? Number(editingTransaction?.amount) || 0 : 0;
+                const previewNextBal = isEditingSameAdvance
+                  ? Math.round((currentBal - prevAmt + enteredAmt) * 100) / 100
+                  : Math.round((currentBal + enteredAmt) * 100) / 100;
                 return (
-                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="text-amber-900 font-medium">
-                      {selectedStaff.name}&apos;s Office Expense Advance Balance:
-                    </span>
-                    <span className="font-mono font-bold tabular-nums text-amber-950">
-                      AED {currentBal.toFixed(2)}
-                      {enteredAmt > 0 && type === 'expense' ? (
-                        <> + AED {enteredAmt.toFixed(2)} = AED {nextBal.toFixed(2)}</>
-                      ) : null}
-                    </span>
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-bold text-amber-950">
+                        {selectedStaff.name}&apos;s Office Expense Advance Balance
+                      </span>
+                      <span className="font-mono font-extrabold text-amber-900 tabular-nums">
+                        {isStaffExpAdvFlow &&
+                        enteredAmt > 0 &&
+                        type === 'expense' &&
+                        (!isEditingSameAdvance || Math.abs(enteredAmt - prevAmt) > 0.005) ? (
+                          <>
+                            AED {currentBal.toFixed(2)} &rarr; AED {previewNextBal.toFixed(2)}
+                          </>
+                        ) : (
+                          <>Balance: AED {currentBal.toFixed(2)}</>
+                        )}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="bg-white/80 border border-amber-100 rounded-lg py-1.5 px-2">
+                        <div className="text-[10px] text-slate-500">Advance Paid</div>
+                        <div className="font-mono font-bold text-slate-900 tabular-nums">
+                          AED {advPaid.toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="bg-white/80 border border-amber-100 rounded-lg py-1.5 px-2">
+                        <div className="text-[10px] text-indigo-600">Bills Deducted</div>
+                        <div className="font-mono font-bold text-indigo-700 tabular-nums">
+                          -AED {billsDed.toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="bg-white/80 border border-amber-100 rounded-lg py-1.5 px-2">
+                        <div className="text-[10px] text-emerald-600">Cash Returned</div>
+                        <div className="font-mono font-bold text-emerald-700 tabular-nums">
+                          -AED {returned.toFixed(2)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-[10px] text-amber-800">
+                      Tracked as an operational Staff Expense Advance (separate from Payroll Salary Advance). Submitted bills deduct from this balance.
+                    </div>
                   </div>
                 );
               })()}

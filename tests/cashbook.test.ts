@@ -1242,6 +1242,18 @@ test('Multi-advance per-employee balance aggregates issued advances, deducted bi
   assert.equal(bal.totalExpenses, 400);
 });
 
+test('Damage Charges exposes advance sub-categories and triggers staff selection without mixing into Payroll', async () => {
+  const { isDamageChargeCategory } = await import('../src/data/defaultAccounts');
+  assert.equal(isDamageChargeCategory('Damage Charges'), true);
+  assert.equal(isDamageChargeCategory('damage charge'), true);
+  assert.equal(isDamageChargeCategory('Café Expenses'), false);
+  assert.equal(isSalaryOrAdvanceCategory('Damage Charges'), false);
+
+  const damageSubs = getExpenseSubCategoryOptions('Damage Charges');
+  assert.ok(damageSubs.includes('Advance Given to Staff'));
+  assert.ok(damageSubs.includes('Bills Submitted Against Advance'));
+});
+
 
 
 

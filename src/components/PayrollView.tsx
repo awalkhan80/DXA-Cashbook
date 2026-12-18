@@ -37,6 +37,7 @@ interface PayrollViewProps {
     clientRequestId: string
   ) => Promise<void>;
   onDeleteTransaction: (id: string) => Promise<void>;
+  onOpenEditModal?: (tx: Transaction) => void;
   onSaveStaffMember: (member: StaffMember) => Promise<void>;
   onDeleteStaffMember: (staffId: string) => Promise<void>;
   isCloudBusy?: boolean;
@@ -49,6 +50,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
   staffMembers,
   onAddTransaction,
   onDeleteTransaction,
+  onOpenEditModal,
   onSaveStaffMember,
   onDeleteStaffMember,
   isCloudBusy = false,
@@ -1092,15 +1094,27 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
                       <td className="px-3 py-2 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                         {Number(tx.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                       </td>
-                      <td className="px-3 py-2 text-center">
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteTransaction(tx.id)}
-                          title="Delete payment entry"
-                          className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      <td className="px-3 py-2 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {onOpenEditModal && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenEditModal(tx)}
+                              title="Edit payment entry"
+                              className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-indigo-600"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteTransaction(tx.id)}
+                            title="Delete payment entry"
+                            className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

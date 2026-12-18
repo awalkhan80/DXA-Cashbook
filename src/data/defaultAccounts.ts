@@ -170,6 +170,13 @@ export const EXPENSE_SUBCATEGORIES_BY_CATEGORY: Record<string, string[]> = {
   Vegetable: ['Café Vegetables', 'Kitchen & Camp Produce'],
   Printing: ['Tickets & Receipt Books', 'Banners & Flyers', 'Office Printing'],
   Review: ['Customer Review Payout', 'Staff Review Bonus'],
+  'Damage Charges': [
+    'Advance Given to Staff',
+    'Bills Submitted Against Advance',
+    'Damage Charge (Paid to Staff)',
+    'Damage Repair / Replacement',
+    'Unspent Advance Returned',
+  ],
   Miscellaneous: ['Advance Pending Bills', 'Petty Sundries', 'Staff Welfare', 'Other Expense'],
   'General Expenses': ['Advance Pending Bills', 'Petty Cash Sundries', 'Camp Maintenance', 'Other Expense'],
 };
@@ -279,4 +286,9 @@ export function isExpenseAdvanceCategory(category: string): boolean {
     c === 'staff advances & withdrawals' ||
     c.includes('expense advance')
   );
+}
+
+export function isDamageChargeCategory(category: string): boolean {
+  const c = String(category || '').trim().toLowerCase();
+  return c.includes('damage charge') || c.includes('damage fee') || c === 'damage';
 }

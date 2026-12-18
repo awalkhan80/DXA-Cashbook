@@ -1555,6 +1555,11 @@ export default function App() {
             staffMembers={staffMembers}
             onAddTransaction={handleAddTransaction}
             onDeleteTransaction={handleDeleteTransaction}
+            onOpenEditModal={(tx) => {
+              setEditingTransaction(tx);
+              setAddModalMode('single');
+              setIsAddModalOpen(true);
+            }}
             onSaveStaffMember={handleSaveStaffMember}
             onDeleteStaffMember={handleDeleteStaffMember}
             isCloudBusy={isMutating || isFlushingQueue}
@@ -1605,6 +1610,11 @@ export default function App() {
           <VatExpensesView
             transactions={transactions}
             onAddTransaction={handleAddTransaction}
+            onOpenEditModal={(tx) => {
+              setEditingTransaction(tx);
+              setAddModalMode('single');
+              setIsAddModalOpen(true);
+            }}
             chartAccounts={chartAccounts}
             staffMembers={staffMembers}
             staffExpenseAdvances={staffExpenseAdvances}
@@ -1620,6 +1630,11 @@ export default function App() {
             transactions={transactions}
             staffMembers={staffMembers}
             staffExpenseAdvances={staffExpenseAdvances}
+            onOpenEditModal={(tx) => {
+              setEditingTransaction(tx);
+              setAddModalMode('single');
+              setIsAddModalOpen(true);
+            }}
           />
         )}
 

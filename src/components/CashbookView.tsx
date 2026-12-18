@@ -6,6 +6,7 @@ import {
   Transaction,
 } from '../types/accounting';
 import { calculateBalances, findExistingDuplicateIds } from '../utils/accountingEngine';
+import { isAdvanceGivenTx, isBillAgainstAdvanceTx } from '../utils/staffExpenseAdvances';
 import { TicketCounterAdvancePanel } from './TicketCounterAdvancePanel';
 import { Ticket, Store, PlusCircle, Search, History, RotateCcw, AlertCircle, AlertTriangle, Edit3, Database, Trash2, X, Table2 } from 'lucide-react';
 
@@ -49,9 +50,29 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
   const [onlyDuplicates, setOnlyDuplicates] = useState(false);
 
   const safeTransactions = Array.isArray(transactions) ? transactions : [];
-  const registerScoped = register === 'all'
-    ? safeTransactions
-    : safeTransactions.filter(t => t && t.register === register);
+  const ticketAdvanceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const t of safeTransactions) {
+      if (t && t.register === 'ticket_counter' && isAdvanceGivenTx(t)) {
+        ids.add(t.id);
+      }
+    }
+    return ids;
+  }, [safeTransactions]);
+
+  const registerScoped = useMemo(() => {
+    if (register === 'all') return safeTransactions;
+    if (register === 'ticket_counter') {
+      return safeTransactions.filter(
+        (t) =>
+          t &&
+          (t.register === 'ticket_counter' ||
+            (isBillAgainstAdvanceTx(t) &&
+              Boolean(t.advanceTransactionId && ticketAdvanceIds.has(t.advanceTransactionId))))
+      );
+    }
+    return safeTransactions.filter((t) => t && t.register === register);
+  }, [safeTransactions, register, ticketAdvanceIds]);
 
   const duplicateIds = useMemo(
     () => findExistingDuplicateIds(registerScoped),
@@ -60,9 +81,8 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
 
   const registerTransactionsCount = registerScoped.length;
 
-  const filteredTransactions = safeTransactions.filter(t => {
+  const filteredTransactions = registerScoped.filter(t => {
     if (!t) return false;
-    if (register !== 'all' && t.register !== register) return false;
     if (onlyDuplicates && duplicateIds.size > 0 && !duplicateIds.has(t.id)) return false;
     if (typeFilter !== 'all' && t.type !== typeFilter) return false;
     if (searchTerm) {
@@ -152,6 +172,7 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
           chartAccounts={chartAccounts}
           staffExpenseAdvances={staffExpenseAdvances}
           onAddTransaction={onAddTransaction}
+          onOpenEditModal={onOpenEditModal}
         />
       )}
 

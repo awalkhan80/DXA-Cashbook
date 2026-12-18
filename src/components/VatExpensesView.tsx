@@ -23,6 +23,7 @@ import {
   ChevronDown,
   ChevronUp,
   Coins,
+  Edit3,
   FileCheck2,
   Loader2,
   ReceiptText,
@@ -37,6 +38,7 @@ interface VatExpensesViewProps {
     tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
     clientRequestId: string
   ) => Promise<void>;
+  onOpenEditModal?: (tx: Transaction) => void;
   chartAccounts?: Account[];
   staffMembers?: StaffMember[];
   staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
@@ -52,6 +54,7 @@ const CUSTOM_CATEGORY_VALUE = '__custom_cat__';
 export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
   transactions,
   onAddTransaction,
+  onOpenEditModal,
   chartAccounts = BASE_CHART_OF_ACCOUNTS,
   staffMembers = DEFAULT_STAFF_LIST,
   staffExpenseAdvances = [],
@@ -1237,28 +1240,42 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                                           <span className="block text-[10px] text-amber-700">
                                             Rem: AED {adv.remainingBalance.toFixed(2)}
                                           </span>
-                                          {adv.remainingBalance > 0.005 && (
-                                            <div className="inline-flex items-center gap-1 mt-1 font-sans">
+                                          <div className="inline-flex items-center gap-1 mt-1 font-sans">
+                                            {onOpenEditModal && transactions.some((t) => t.id === adv.id) && (
                                               <button
                                                 type="button"
                                                 onClick={() =>
-                                                  handleQuickActionForStaff(row.staffName, 'submit_bill', adv.id)
+                                                  onOpenEditModal(transactions.find((t) => t.id === adv.id)!)
                                                 }
-                                                className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold border border-slate-200"
                                               >
-                                                + Bill
+                                                <Edit3 className="w-2.5 h-2.5" />
+                                                Edit
                                               </button>
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  handleQuickActionForStaff(row.staffName, 'return_cash', adv.id)
-                                                }
-                                                className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
-                                              >
-                                                Return
-                                              </button>
-                                            </div>
-                                          )}
+                                            )}
+                                            {adv.remainingBalance > 0.005 && (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    handleQuickActionForStaff(row.staffName, 'submit_bill', adv.id)
+                                                  }
+                                                  className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                                                >
+                                                  + Bill
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    handleQuickActionForStaff(row.staffName, 'return_cash', adv.id)
+                                                  }
+                                                  className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
+                                                >
+                                                  Return
+                                                </button>
+                                              </>
+                                            )}
+                                          </div>
                                         </div>
                                       </div>
                                     ))}
@@ -1297,9 +1314,21 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                                                 </span>
                                               )}
                                             </div>
-                                            <span className="font-mono font-bold text-indigo-700 shrink-0">
-                                              AED {(Number(b.amount) || 0).toFixed(2)}
-                                            </span>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              <span className="font-mono font-bold text-indigo-700">
+                                                AED {(Number(b.amount) || 0).toFixed(2)}
+                                              </span>
+                                              {onOpenEditModal && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => onOpenEditModal(b)}
+                                                  title="Edit submitted bill"
+                                                  className="p-1 rounded hover:bg-indigo-50 text-indigo-600"
+                                                >
+                                                  <Edit3 className="w-3 h-3" />
+                                                </button>
+                                              )}
+                                            </div>
                                           </div>
                                         ))}
                                         {row.returns.map((r) => (
@@ -1315,9 +1344,21 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                                                 Cash Returned ({r.register === 'ticket_counter' ? 'Ticket Counter' : 'Supermarket'})
                                               </span>
                                             </div>
-                                            <span className="font-mono font-bold text-emerald-700 shrink-0">
-                                              AED {(Number(r.amount) || 0).toFixed(2)}
-                                            </span>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              <span className="font-mono font-bold text-emerald-700">
+                                                AED {(Number(r.amount) || 0).toFixed(2)}
+                                              </span>
+                                              {onOpenEditModal && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => onOpenEditModal(r)}
+                                                  title="Edit cash return"
+                                                  className="p-1 rounded hover:bg-emerald-50 text-emerald-600"
+                                                >
+                                                  <Edit3 className="w-3 h-3" />
+                                                </button>
+                                              )}
+                                            </div>
                                           </div>
                                         ))}
                                       </>
@@ -1388,6 +1429,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                     <th className="pb-3">Source / Staff</th>
                     <th className="pb-3">Description</th>
                     <th className="pb-3 text-right">Amount</th>
+                    {onOpenEditModal && <th className="pb-3 text-center w-14">Edit</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-50">
@@ -1442,12 +1484,24 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                           {isAdvReturn ? '+' : ''}AED{' '}
                           {t.totalPaid.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                         </td>
+                        {onOpenEditModal && (
+                          <td className="py-3 text-center">
+                            <button
+                              type="button"
+                              onClick={() => onOpenEditModal(t)}
+                              title="Edit entry"
+                              className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-indigo-600 transition"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
                   {filteredTableTxs.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-slate-400">
+                      <td colSpan={onOpenEditModal ? 6 : 5} className="py-8 text-center text-slate-400">
                         No expenses recorded matching filters.
                       </td>
                     </tr>

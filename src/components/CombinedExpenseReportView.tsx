@@ -4,7 +4,7 @@ import {
   StaffMember,
   Transaction,
 } from '../types/accounting';
-import { ReceiptText, Calendar, Download, Tag, Layers, Coins } from 'lucide-react';
+import { ReceiptText, Calendar, Download, Tag, Layers, Coins, Edit3 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
   computeStaffAdvanceLedger,
@@ -16,12 +16,14 @@ interface CombinedExpenseReportViewProps {
   transactions: Transaction[];
   staffMembers?: StaffMember[];
   staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
+  onOpenEditModal?: (tx: Transaction) => void;
 }
 
 export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps> = ({
   transactions,
   staffMembers = [],
   staffExpenseAdvances = [],
+  onOpenEditModal,
 }) => {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -664,12 +666,13 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
                 <th className="py-3 px-4 text-right">Cash Returned</th>
                 <th className="py-3 px-4 text-right">Receivable Bal</th>
                 <th className="py-3 px-4 text-center">Status</th>
+                {onOpenEditModal && <th className="py-3 px-4 text-center">Edit</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {advanceLedger.allAdvanceRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-400 text-xs">
+                  <td colSpan={onOpenEditModal ? 10 : 9} className="py-8 text-center text-slate-400 text-xs">
                     No operational Staff Expense Advances recorded yet.
                   </td>
                 </tr>
@@ -727,6 +730,24 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
                             : 'Open'}
                       </span>
                     </td>
+                    {onOpenEditModal && (
+                      <td className="py-3 px-4 text-center">
+                        {transactions.some((t) => t.id === adv.id) ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenEditModal(transactions.find((t) => t.id === adv.id)!)
+                            }
+                            title="Edit advance entry"
+                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-indigo-600 transition"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <span className="text-slate-300">&mdash;</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
