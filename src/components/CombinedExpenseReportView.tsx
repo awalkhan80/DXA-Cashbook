@@ -221,6 +221,8 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
         'Advance ID': a.id,
         Date: a.tx.date,
         'Staff Name': a.staffName,
+        'Advance Sub-Category': a.subCategory,
+        'Bill Sub-Categories': a.billSubCategories.join(', ') || 'Pending',
         'Advance Asset Issued (AED)': a.advanceAmount,
         'Actual Bills Settled (AED)': a.settledBills,
         'Unspent Cash Returned (AED)': a.cashReturned,
@@ -581,6 +583,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
                 <th className="py-3 px-4">Advance ID</th>
                 <th className="py-3 px-4">Date</th>
                 <th className="py-3 px-4">Staff Member</th>
+                <th className="py-3 px-4">Sub-Category</th>
                 <th className="py-3 px-4 text-right">Issued (Asset)</th>
                 <th className="py-3 px-4 text-right">Bills Settled</th>
                 <th className="py-3 px-4 text-right">Cash Returned</th>
@@ -591,7 +594,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
             <tbody className="divide-y divide-slate-100">
               {advanceLedger.allAdvanceRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400 text-xs">
+                  <td colSpan={9} className="py-8 text-center text-slate-400 text-xs">
                     No operational Staff Expense Advances recorded yet.
                   </td>
                 </tr>
@@ -603,6 +606,23 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-slate-600">{adv.tx.date}</td>
                     <td className="py-3 px-4 font-semibold text-slate-900">{adv.staffName}</td>
+                    <td className="py-3 px-4">
+                      <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
+                        {adv.subCategory}
+                      </span>
+                      {adv.billSubCategories.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {adv.billSubCategories.map((bSub) => (
+                            <span
+                              key={bSub}
+                              className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-medium"
+                            >
+                              Bill: {bSub}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-3 px-4 text-right font-mono text-slate-800">
                       AED {adv.advanceAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </td>

@@ -134,14 +134,18 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
     return out;
   }, [transactions, resolvedFormCategory]);
 
-  const availableSubCategories = useMemo(
-    () =>
-      getExpenseSubCategoryOptions(
-        resolvedFormCategory,
-        existingCustomSubCategoriesForCategory
-      ),
-    [resolvedFormCategory, existingCustomSubCategoriesForCategory]
-  );
+  const availableSubCategories = useMemo(() => {
+    const base = getExpenseSubCategoryOptions(
+      resolvedFormCategory,
+      existingCustomSubCategoriesForCategory
+    );
+    if (entryMode === 'give_advance') {
+      return base.filter(
+        (sub) => sub.trim().toLowerCase() !== 'unspent advance returned'
+      );
+    }
+    return base;
+  }, [resolvedFormCategory, existingCustomSubCategoriesForCategory, entryMode]);
 
   const effectiveSubCategory =
     subCategory === CUSTOM_SUBCATEGORY_VALUE
@@ -206,7 +210,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
     setDupError('');
     setAllowDuplicate(false);
     if (nextMode === 'give_advance') {
-      setSubCategory('Advance Given to Staff');
+      setSubCategory('Official Expense Advance');
       setCustomSubCategory('');
       if (register === 'bank_payment') setRegister('ticket_counter');
     } else if (nextMode === 'settle_advance') {
@@ -703,7 +707,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                       >
                         {openAdvancesForSelectedStaff.map((adv) => (
                           <option key={adv.id} value={adv.id}>
-                            [{adv.id}] {adv.tx.date} — Issued AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
+                            [{adv.id}] {adv.tx.date} • {adv.subCategory} — Issued AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
                             {adv.remainingBalance.toFixed(2)})
                           </option>
                         ))}
@@ -1040,6 +1044,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                   <thead>
                     <tr className="border-b border-slate-100 text-slate-400 font-semibold text-[11px] uppercase">
                       <th className="pb-2.5">Staff Member</th>
+                      <th className="pb-2.5">Sub-Category</th>
                       <th className="pb-2.5 text-right">Advance Given</th>
                       <th className="pb-2.5 text-right">Bills Submitted</th>
                       <th className="pb-2.5 text-right">Cash Returned</th>
@@ -1071,6 +1076,26 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                                 <Users className="w-3.5 h-3.5 text-slate-400" />
                                 <span>{row.staffName}</span>
                               </button>
+                            </td>
+                            <td className="py-3">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {row.advanceSubCategories.map((sub) => (
+                                  <span
+                                    key={sub}
+                                    className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold"
+                                  >
+                                    {sub}
+                                  </span>
+                                ))}
+                                {row.billSubCategories.map((bSub) => (
+                                  <span
+                                    key={`bill-${bSub}`}
+                                    className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-medium"
+                                  >
+                                    Bill: {bSub}
+                                  </span>
+                                ))}
+                              </div>
                             </td>
                             <td className="py-3 text-right font-mono text-slate-700">
                               AED {row.advanceGiven.toLocaleString(undefined, { minimumFractionDigits: 2 })}
@@ -1121,7 +1146,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                           </tr>
                           {isExpanded && (
                             <tr>
-                              <td colSpan={6} className="bg-slate-50/90 px-4 py-3">
+                              <td colSpan={7} className="bg-slate-50/90 px-4 py-3">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                                   <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5">
                                     <div className="font-bold text-slate-700 uppercase text-[10px]">
@@ -1151,6 +1176,9 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                                                 : adv.status === 'partially_settled'
                                                   ? 'Partial'
                                                   : 'Open'}
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                                              {adv.subCategory}
                                             </span>
                                             <span className="font-mono text-slate-500">
                                               {adv.tx.date}

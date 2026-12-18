@@ -270,6 +270,11 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                         {tx.subCategory}
                       </span>
                     )}
+                    {tx.staffName && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-medium">
+                        Staff: {tx.staffName}
+                      </span>
+                    )}
                     {tx.advanceTransactionId && (tx.advanceAction === 'bill_against_advance' || tx.advanceAction === 'advance_returned') && (
                       <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 font-mono text-[10px] font-semibold">
                         vs {tx.advanceTransactionId}
@@ -403,6 +408,11 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                         {tx.subCategory && (
                           <span className="text-[11px] font-medium text-indigo-700">
                             {tx.subCategory}
+                          </span>
+                        )}
+                        {tx.staffName && (
+                          <span className="text-[11px] font-medium text-amber-800">
+                            Staff: {tx.staffName}
                           </span>
                         )}
                         {tx.advanceTransactionId && (tx.advanceAction === 'bill_against_advance' || tx.advanceAction === 'advance_returned') && (

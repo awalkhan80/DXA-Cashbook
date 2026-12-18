@@ -959,6 +959,7 @@ test('Staff Expense Advance is an Operational Asset Receivable strictly separate
       register: 'ticket_counter',
       amount: 500,
       staffName: 'Noman Khan',
+      subCategory: 'Official Expense Advance',
     })
   );
   assert.equal(advTx.advanceAction, 'advance_given');
@@ -1014,7 +1015,11 @@ test('Staff Expense Advance is an Operational Asset Receivable strictly separate
   assert.equal(ledgerMid.staffSummaries[0].advanceGiven, 500);
   assert.equal(ledgerMid.staffSummaries[0].billsSubmitted, 300);
   assert.equal(ledgerMid.staffSummaries[0].remainingBalance, 200);
+  assert.deepEqual(ledgerMid.staffSummaries[0].advanceSubCategories, ['Official Expense Advance']);
+  assert.deepEqual(ledgerMid.staffSummaries[0].billSubCategories, ['Quad / Buggy Petrol', 'Vegetables & Kitchen Items']);
   assert.equal(ledgerMid.allAdvanceRecords[0].id, 'adv_1');
+  assert.equal(ledgerMid.allAdvanceRecords[0].subCategory, 'Official Expense Advance');
+  assert.deepEqual(ledgerMid.allAdvanceRecords[0].billSubCategories, ['Quad / Buggy Petrol', 'Vegetables & Kitchen Items']);
   assert.equal(ledgerMid.allAdvanceRecords[0].status, 'partially_settled');
 
   // 4. Noman returns remaining AED 200 unspent cash against adv_1 -> Cash = 700, Asset Receivable = 0

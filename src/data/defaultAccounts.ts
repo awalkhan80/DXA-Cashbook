@@ -40,8 +40,12 @@ export const STAFF_EXPENSE_ADVANCE_CATEGORY = 'Staff Expense Advance Receivable'
 
 export const EXPENSE_SUBCATEGORIES_BY_CATEGORY: Record<string, string[]> = {
   'Staff Expense Advance Receivable': [
+    'Official Expense Advance',
     'Operational Purchase Advance',
     'Petty Expense Advance',
+    'Buggy Fuel & Workshop Advance',
+    'Café & Kitchen Purchase Advance',
+    'Camp & Superstore Supplies Advance',
     'Advance Given to Staff',
     'Unspent Advance Returned',
     'Excess Spent Reimbursement',

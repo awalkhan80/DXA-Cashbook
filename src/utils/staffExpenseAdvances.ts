@@ -66,6 +66,8 @@ export interface AdvanceRecordStatus {
   id: string;
   tx: Transaction;
   staffName: string;
+  subCategory: string;
+  billSubCategories: string[];
   advanceAmount: number;
   settledBills: number;
   cashReturned: number;
@@ -85,6 +87,8 @@ export interface StaffAdvanceSummaryRow {
   billCount: number;
   returnCount: number;
   lastActivityDate: string;
+  advanceSubCategories: string[];
+  billSubCategories: string[];
   advances: AdvanceRecordStatus[];
   bills: Transaction[];
   returns: Transaction[];
@@ -230,10 +234,13 @@ export function computeStaffAdvanceLedger(
 
     const advanceStatuses: AdvanceRecordStatus[] = sortedAdvances.map((adv) => {
       const advAmt = roundMoney(Number(adv.amount) || 0);
+      const subCat = String(adv.subCategory || '').trim() || 'Official Expense Advance';
       return {
         id: adv.id,
         tx: adv,
         staffName: bucket.staffName,
+        subCategory: subCat,
+        billSubCategories: [],
         advanceAmount: advAmt,
         settledBills: 0,
         cashReturned: 0,
@@ -311,6 +318,13 @@ export function computeStaffAdvanceLedger(
     }
 
     advanceStatuses.forEach((st) => {
+      st.billSubCategories = Array.from(
+        new Set(
+          st.bills
+            .map((b) => String(b.subCategory || b.category || '').trim())
+            .filter(Boolean)
+        )
+      );
       st.status = resolveAdvanceStatus(
         st.advanceAmount,
         st.settledBills,
@@ -340,6 +354,21 @@ export function computeStaffAdvanceLedger(
       .sort()
       .reverse();
 
+    const advanceSubCategories = Array.from(
+      new Set(
+        advanceStatuses
+          .map((a) => a.subCategory)
+          .filter(Boolean)
+      )
+    );
+    const billSubCategories = Array.from(
+      new Set(
+        sortedBills
+          .map((b) => String(b.subCategory || b.category || '').trim())
+          .filter(Boolean)
+      )
+    );
+
     staffSummaries.push({
       staffName: bucket.staffName,
       advanceGiven,
@@ -350,6 +379,8 @@ export function computeStaffAdvanceLedger(
       billCount: sortedBills.length,
       returnCount: sortedReturns.length,
       lastActivityDate: allDates[0] || '',
+      advanceSubCategories,
+      billSubCategories,
       advances: advanceStatuses.slice().reverse(),
       bills: sortedBills,
       returns: sortedReturns,

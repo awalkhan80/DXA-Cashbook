@@ -850,8 +850,14 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             <select
               value={category}
               onChange={(e) => {
-                setCategory(e.target.value);
-                setSubCategory('');
+                const nextCat = e.target.value;
+                setCategory(nextCat);
+                if (isExpenseAdvanceCategory(nextCat)) {
+                  const defaultSubs = getExpenseSubCategoryOptions(nextCat);
+                  setSubCategory(defaultSubs[0] || '');
+                } else {
+                  setSubCategory('');
+                }
                 setCustomSubCategory('');
                 setValidationError('');
                 setSaveError(null);
@@ -1088,7 +1094,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                     >
                       {staffOpenAdvances.map((adv) => (
                         <option key={adv.id} value={adv.id}>
-                          [{adv.id}] {adv.tx.date} — Issued AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
+                          [{adv.id}] {adv.tx.date} • {adv.subCategory} — Issued AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
                           {adv.remainingBalance.toFixed(2)})
                         </option>
                       ))}
