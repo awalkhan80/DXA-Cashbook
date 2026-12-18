@@ -471,6 +471,15 @@ export function buildStaffExpenseAdvanceRecord(
 
 export const TRACK_ONLY_ADVANCE_SOURCE = 'Already Paid in Cashbook (No Deduction)';
 
+export function isTrackOnlyAdvanceTx(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx) return false;
+  return (
+    tx.register === 'general' &&
+    (String(tx.sourceAccount || '').toLowerCase().includes('no deduction') ||
+      String(tx.referenceId || '').trim().toUpperCase() === 'TC-TRACK-ONLY')
+  );
+}
+
 export function buildGiveAdvancePayload(params: {
   date: string;
   register: Transaction['register'];

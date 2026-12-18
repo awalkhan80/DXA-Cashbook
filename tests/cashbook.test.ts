@@ -21,11 +21,13 @@ import {
   mergeChartOfAccounts,
 } from '../src/data/defaultAccounts';
 import {
+  TRACK_ONLY_ADVANCE_SOURCE,
   buildAdvanceReturnPayload,
   buildBillAgainstAdvancePayload,
   buildGiveAdvancePayload,
   buildStaffExpenseAdvanceRecord,
   computeStaffAdvanceLedger,
+  isTrackOnlyAdvanceTx,
 } from '../src/utils/staffExpenseAdvances';
 import {
   COUNTER_DEFINITIONS,
@@ -42,7 +44,13 @@ import {
   buildCounterWiseBreakdown,
   createCounterSalesExcelWorkbook,
 } from '../src/utils/counterSalesExcelExport';
-import { calculateBalances, filterAndSummarizeCashFlow } from '../src/utils/accountingEngine';
+import {
+  calculateBalances,
+  filterAndSummarizeCashFlow,
+  findDuplicateMatches,
+  findExistingDuplicateIds,
+  matchesAmountQuery,
+} from '../src/utils/accountingEngine';
 import {
   buildMasterSheetCreatePayload,
   buildMasterSheetUpdatePatch,
@@ -1288,6 +1296,150 @@ test('Track-only advance tracks employee balance without deducting Ticket Counte
   assert.equal(bal.ownerCapitalPaidTotal, 0);
   assert.equal(bal.staffExpenseAdvanceReceivable, 2200);
   assert.equal(bal.totalExpenses, 0);
+  assert.equal(isTrackOnlyAdvanceTx(trackAdv), true);
+});
+
+test('Converting an existing Ticket Counter advance to Track Only restores cash without losing advance tracking', () => {
+  const opening: Transaction = {
+    ...INITIAL_TRANSACTIONS[0],
+    id: 'open_tc_conv',
+    date: '2026-12-01',
+    register: 'ticket_counter',
+    type: 'opening_balance',
+    amount: 2000,
+    totalPaid: 2000,
+    status: 'posted',
+  };
+  const existingExpense: Transaction = {
+    ...INITIAL_TRANSACTIONS[0],
+    id: 'tc_exp_existing',
+    date: '2026-12-07',
+    register: 'ticket_counter',
+    type: 'expense',
+    amount: 2200,
+    description: 'Belt for buggis & Batteris (No Bill)',
+    category: 'Buggy Repairs & Maintenance',
+    totalPaid: 2200,
+    status: 'posted',
+  };
+  const dupAdvBefore: Transaction = {
+    ...buildGiveAdvancePayload({
+      date: '2026-12-07',
+      register: 'ticket_counter',
+      amount: 2200,
+      staffName: 'Noman Khan',
+      subCategory: 'Official Expense Advance',
+      trackOnly: false,
+    }),
+    id: 'tcadv_dup_2200',
+    timestamp: '2026-12-07T10:00:00Z',
+    status: 'posted',
+    journalEntries: [],
+  };
+
+  const before = calculateBalances([opening, existingExpense, dupAdvBefore]);
+  assert.equal(before.ticketCounterCash, -2400);
+
+  const dupAdvAfter: Transaction = {
+    ...dupAdvBefore,
+    register: 'general',
+    sourceAccount: TRACK_ONLY_ADVANCE_SOURCE,
+    referenceId: 'TC-TRACK-ONLY',
+  };
+  const after = calculateBalances([opening, existingExpense, dupAdvAfter]);
+  assert.equal(after.ticketCounterCash, -200);
+  assert.equal(after.ownerCapitalPaidTotal, 0);
+  assert.equal(after.staffExpenseAdvanceReceivable, 2200);
+  assert.equal(isTrackOnlyAdvanceTx(dupAdvAfter), true);
+});
+
+test('Duplicate detection ignores staff designations and TC-TRACK-ONLY markers on different dates while still catching exact and invoice duplicates', () => {
+  const mkAdv = (id: string, date: string, amount: number, desc: string, ref: string, inv?: string): Transaction => ({
+    ...INITIAL_TRANSACTIONS[0],
+    id,
+    date,
+    register: 'ticket_counter',
+    type: 'expense',
+    amount,
+    totalPaid: amount,
+    description: desc,
+    staffName: 'Noman Khan',
+    referenceId: ref,
+    invoiceNumber: inv,
+    status: 'posted',
+  });
+
+  const d1 = mkAdv('d1', '2026-12-07', 950, 'Buggy Damage Charges (No Bill)', 'Manager');
+  const d2 = mkAdv('d2', '2026-12-13', 950, 'Paid to Noman', 'Manager');
+  assert.equal(findExistingDuplicateIds([d1, d2]).size, 0);
+  assert.equal(findDuplicateMatches(d2, [d1]).exact.length, 0);
+
+  const t1: Transaction = {
+    ...buildGiveAdvancePayload({
+      date: '2026-12-07',
+      register: 'ticket_counter',
+      amount: 100,
+      staffName: 'Noman Khan',
+      trackOnly: true,
+    }),
+    id: 't1',
+    timestamp: '2026-12-07T09:00:00Z',
+    status: 'posted',
+    journalEntries: [],
+  };
+  const t2: Transaction = {
+    ...buildGiveAdvancePayload({
+      date: '2026-12-10',
+      register: 'ticket_counter',
+      amount: 100,
+      staffName: 'Noman Khan',
+      trackOnly: true,
+    }),
+    id: 't2',
+    timestamp: '2026-12-10T09:00:00Z',
+    status: 'posted',
+    journalEntries: [],
+  };
+  assert.equal(findExistingDuplicateIds([t1, t2]).size, 0);
+
+  const e1 = mkAdv('e1', '2026-12-08', 500, 'Paid to Noman', 'Manager');
+  const e2 = mkAdv('e2', '2026-12-08', 500, 'Paid to Noman', 'Manager');
+  assert.equal(findExistingDuplicateIds([e1, e2]).size, 2);
+
+  const i1 = mkAdv('i1', '2026-12-05', 300, 'Parts A', 'Manager', 'INV-900');
+  const i2 = mkAdv('i2', '2026-12-09', 300, 'Parts B', 'Manager', 'INV-900');
+  assert.equal(findExistingDuplicateIds([i1, i2]).size, 2);
+});
+
+test('matchesAmountQuery and filterAndSummarizeCashFlow filter by exact, range, and comparison amounts', () => {
+  assert.equal(matchesAmountQuery(2200, ''), true);
+  assert.equal(matchesAmountQuery(2200, '2200'), true);
+  assert.equal(matchesAmountQuery(2200, '2,200.00'), true);
+  assert.equal(matchesAmountQuery(2200, 'AED 2200'), true);
+  assert.equal(matchesAmountQuery(22000, '2200'), false);
+  assert.equal(matchesAmountQuery(150.5, '150.50'), true);
+  assert.equal(matchesAmountQuery(300, '100-500'), true);
+  assert.equal(matchesAmountQuery(300, '100 to 500'), true);
+  assert.equal(matchesAmountQuery(600, '100-500'), false);
+  assert.equal(matchesAmountQuery(950, '>500'), true);
+  assert.equal(matchesAmountQuery(500, '>=500'), true);
+  assert.equal(matchesAmountQuery(500, '>500'), false);
+  assert.equal(matchesAmountQuery(100, '<200'), true);
+  assert.equal(matchesAmountQuery(200, '<=200'), true);
+
+  const exactRes = filterAndSummarizeCashFlow(INITIAL_TRANSACTIONS, {
+    register: 'ticket_counter',
+    amountQuery: '2200',
+  });
+  assert.equal(exactRes.filteredTransactions.length, 1);
+  assert.equal(exactRes.filteredTransactions[0].amount, 2200);
+
+  const rangeRes = filterAndSummarizeCashFlow(INITIAL_TRANSACTIONS, {
+    register: 'ticket_counter',
+    amountQuery: '950-1000',
+  });
+  assert.ok(rangeRes.filteredTransactions.length >= 2);
+  assert.ok(rangeRes.filteredTransactions.every((t) => t.amount >= 950 && t.amount <= 1000));
 });
 
 

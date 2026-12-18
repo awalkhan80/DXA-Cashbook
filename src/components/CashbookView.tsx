@@ -5,7 +5,7 @@ import {
   StaffMember,
   Transaction,
 } from '../types/accounting';
-import { calculateBalances, findExistingDuplicateIds } from '../utils/accountingEngine';
+import { calculateBalances, findExistingDuplicateIds, matchesAmountQuery } from '../utils/accountingEngine';
 import { isAdvanceGivenTx, isBillAgainstAdvanceTx } from '../utils/staffExpenseAdvances';
 import { TicketCounterAdvancePanel } from './TicketCounterAdvancePanel';
 import { Ticket, Store, PlusCircle, Search, History, RotateCcw, AlertCircle, AlertTriangle, Edit3, Database, Trash2, X, Table2 } from 'lucide-react';
@@ -23,6 +23,11 @@ interface CashbookViewProps {
     tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
     clientRequestId: string
   ) => Promise<void>;
+  onUpdateTransaction?: (
+    id: string,
+    expectedVersion: number,
+    updated: Partial<Transaction>
+  ) => Promise<void>;
   staffMembers?: StaffMember[];
   chartAccounts?: Account[];
   staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
@@ -38,11 +43,13 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
   onDeleteTransaction,
   onClearTransactions,
   onAddTransaction,
+  onUpdateTransaction,
   staffMembers,
   chartAccounts,
   staffExpenseAdvances,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [amountQuery, setAmountQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [selectedTxForJournal, setSelectedTxForJournal] = useState<Transaction | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
@@ -85,9 +92,11 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
     if (!t) return false;
     if (onlyDuplicates && duplicateIds.size > 0 && !duplicateIds.has(t.id)) return false;
     if (typeFilter !== 'all' && t.type !== typeFilter) return false;
+    if (amountQuery.trim() && !matchesAmountQuery(Number(t.amount) || 0, amountQuery)) return false;
     if (searchTerm) {
-      const q = searchTerm.toLowerCase();
-      const hay = `${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${t.staffName || ''} ${t.supplierName || ''}`.toLowerCase();
+      const q = searchTerm.trim().toLowerCase().replace(/,/g, '');
+      const amtNum = Number(t.amount) || 0;
+      const hay = `${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${t.staffName || ''} ${t.supplierName || ''} ${amtNum} ${amtNum.toFixed(2)}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -172,6 +181,7 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
           chartAccounts={chartAccounts}
           staffExpenseAdvances={staffExpenseAdvances}
           onAddTransaction={onAddTransaction}
+          onUpdateTransaction={onUpdateTransaction}
           onOpenEditModal={onOpenEditModal}
           onDeleteTransaction={onDeleteTransaction}
         />
@@ -201,24 +211,61 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
       )}
 
       {/* Filters & Search */}
-      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="relative w-full sm:w-80">
-          <Search className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search description or category..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
-          />
+      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
+          <div className="relative w-full sm:w-80">
+            <Search className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search description, category, or amount..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-10 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-2.5 p-0.5 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="relative w-full sm:w-52">
+            <span className="absolute left-3 top-2.5 text-[11px] font-bold text-slate-400 pointer-events-none">
+              AED
+            </span>
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder="Amount (e.g. 2200, 100-500)"
+              title="Filter by exact amount (2200), range (100-500), or comparison (>500, <200)"
+              value={amountQuery}
+              onChange={(e) => setAmountQuery(e.target.value)}
+              className="w-full pl-11 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-emerald-500"
+            />
+            {amountQuery && (
+              <button
+                type="button"
+                onClick={() => setAmountQuery('')}
+                aria-label="Clear amount filter"
+                className="absolute right-2.5 top-2.5 p-0.5 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center space-x-2 w-full sm:w-auto">
+        <div className="flex items-center space-x-2 w-full lg:w-auto">
           <span className="text-xs text-slate-500 font-medium whitespace-nowrap">Type:</span>
           <select
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
-            className="w-full sm:w-auto px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+            className="w-full lg:w-auto px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
           >
             <option value="all">All Types</option>
             <option value="receipt">Receipt / Sale</option>

@@ -55,6 +55,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [amountQuery, setAmountQuery] = useState('');
   const [showAllFiltered, setShowAllFiltered] = useState(false);
 
   const balances = calculateBalances(transactions);
@@ -68,7 +69,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     registerFilter !== 'all' ||
     Boolean(startDate) ||
     Boolean(endDate) ||
-    Boolean(searchTerm.trim());
+    Boolean(searchTerm.trim()) ||
+    Boolean(amountQuery.trim());
 
   const cashFlowSummary = useMemo(
     () =>
@@ -78,8 +80,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         startDate,
         endDate,
         search: searchTerm,
+        amountQuery,
       }),
-    [transactions, flowFilter, registerFilter, startDate, endDate, searchTerm]
+    [transactions, flowFilter, registerFilter, startDate, endDate, searchTerm, amountQuery]
   );
 
   const displayedTransactions = showAllFiltered
@@ -92,6 +95,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setStartDate('');
     setEndDate('');
     setSearchTerm('');
+    setAmountQuery('');
     setShowAllFiltered(false);
   };
 
@@ -379,7 +383,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Filter Inputs Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
               Register Scope
@@ -432,6 +436,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-800 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Amount (AED)
+            </label>
+            <div className="relative">
+              <span className="absolute left-3 top-2.5 text-[11px] font-bold text-slate-400 pointer-events-none">
+                AED
+              </span>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="e.g. 2200 or 100-500"
+                title="Filter by exact amount (2200), range (100-500), or comparison (>500, <200)"
+                value={amountQuery}
+                onChange={(e) => setAmountQuery(e.target.value)}
+                className="w-full pl-11 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-800 tabular-nums focus:outline-none focus:border-emerald-500"
               />
             </div>
           </div>

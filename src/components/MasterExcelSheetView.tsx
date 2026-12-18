@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Transaction, TransactionType } from '../types/accounting';
-import { DashboardFlowFilter, isCashInTransaction, exportToExcel } from '../utils/accountingEngine';
+import { DashboardFlowFilter, isCashInTransaction, exportToExcel, matchesAmountQuery } from '../utils/accountingEngine';
 import {
   CATEGORY_OPTIONS_BY_TYPE,
   MasterSheetRow,
@@ -105,6 +105,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [amountQuery, setAmountQuery] = useState('');
   const [showReversed, setShowReversed] = useState(false);
   const [showChangedOnly, setShowChangedOnly] = useState(false);
   const [dateSortOrder, setDateSortOrder] = useState<'asc' | 'desc'>('asc');
@@ -211,9 +212,11 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
         if (flowFilter === 'cash_out' && isIn) return false;
         if (startDate && r.date < startDate) return false;
         if (endDate && r.date > endDate) return false;
+        const rowAmt = Number(String(r.amount || '').replace(/,/g, '')) || 0;
+        if (amountQuery.trim() && !matchesAmountQuery(rowAmt, amountQuery)) return false;
         if (q) {
-          const hay = `${r.description} ${r.category} ${r.supplierOrRef} ${r.date}`.toLowerCase();
-          if (!hay.includes(q)) return false;
+          const hay = `${r.description} ${r.category} ${r.supplierOrRef} ${r.date} ${rowAmt} ${rowAmt.toFixed(2)}`.toLowerCase();
+          if (!hay.includes(q.replace(/,/g, ''))) return false;
         }
       }
 
@@ -227,6 +230,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
     startDate,
     endDate,
     searchTerm,
+    amountQuery,
   ]);
 
   const displayedEntries = useMemo(
@@ -584,6 +588,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
         setStartDate('');
         setEndDate('');
         setSearchTerm('');
+        setAmountQuery('');
         setShowChangedOnly(true);
       }
       if (badDisplayedIdx >= 0) {
@@ -787,7 +792,7 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
         </div>
 
         {/* Filter Inputs & Status Toggles */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
           <div className="lg:col-span-2">
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
               Search Sheet
@@ -800,6 +805,26 @@ export const MasterExcelSheetView: React.FC<MasterExcelSheetViewProps> = ({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-800 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Amount (AED)
+            </label>
+            <div className="relative">
+              <span className="absolute left-3 top-2.5 text-[11px] font-bold text-slate-400 pointer-events-none">
+                AED
+              </span>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="2200 / 100-500"
+                title="Filter by exact amount (2200), range (100-500), or comparison (>500, <200)"
+                value={amountQuery}
+                onChange={(e) => setAmountQuery(e.target.value)}
+                className="w-full pl-11 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-800 tabular-nums focus:outline-none focus:border-emerald-500"
               />
             </div>
           </div>

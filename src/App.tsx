@@ -1473,6 +1473,7 @@ export default function App() {
             chartAccounts={chartAccounts}
             staffExpenseAdvances={staffExpenseAdvances}
             onAddTransaction={handleAddTransaction}
+            onUpdateTransaction={handleUpdateTransaction}
             onOpenAddModal={() => {
               setEditingTransaction(null);
               setAddModalMode('single');

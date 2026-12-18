@@ -120,7 +120,8 @@ export function calculateBalances(transactions: Transaction[]) {
     } else if (t.register === 'general') {
       const isTrackOnlyAdv =
         isAdvGiven &&
-        String(t.sourceAccount || '').toLowerCase().includes('no deduction');
+        (String(t.sourceAccount || '').toLowerCase().includes('no deduction') ||
+          String(t.referenceId || '').trim().toUpperCase() === 'TC-TRACK-ONLY');
       if (t.type === 'expense' && !isAdvBill && !isTrackOnlyAdv) {
         ownerCapitalPaidTotal += amt;
       }
@@ -167,6 +168,63 @@ export interface CashFlowFilterOptions {
   startDate?: string;
   endDate?: string;
   search?: string;
+  amountQuery?: string;
+}
+
+/**
+ * Matches a transaction amount against a user search query.
+ * Supports: exact ("2200", "2,200.50", "AED 150"), ranges ("100-500", "100 to 500"),
+ * and comparisons (">500", ">=500", "<200", "<=200").
+ */
+export function matchesAmountQuery(amount: number, rawQuery: string): boolean {
+  const cleaned = String(rawQuery || '')
+    .trim()
+    .toLowerCase()
+    .replace(/aed/gi, '')
+    .replace(/,/g, '')
+    .trim();
+  if (!cleaned) return true;
+
+  const num = Number(amount) || 0;
+  const eps = 0.005;
+
+  // Comparison: >=, <=, >, <
+  const cmpMatch = /^(>=|<=|>|<)\s*(\d+(?:\.\d+)?)$/.exec(cleaned);
+  if (cmpMatch) {
+    const op = cmpMatch[1];
+    const target = Number(cmpMatch[2]);
+    if (!Number.isFinite(target)) return true;
+    if (op === '>=') return num >= target - eps;
+    if (op === '<=') return num <= target + eps;
+    if (op === '>') return num > target + eps;
+    if (op === '<') return num < target - eps;
+  }
+
+  // Range: "100-500", "100..500", "100 to 500"
+  const rangeMatch = /^(\d+(?:\.\d+)?)\s*(?:-|\.\.|to)\s*(\d+(?:\.\d+)?)$/.exec(cleaned);
+  if (rangeMatch) {
+    const a = Number(rangeMatch[1]);
+    const b = Number(rangeMatch[2]);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return true;
+    const min = Math.min(a, b);
+    const max = Math.max(a, b);
+    return num >= min - eps && num <= max + eps;
+  }
+
+  // Exact numeric value
+  const exactMatch = /^(\d+(?:\.\d+)?)$/.exec(cleaned);
+  if (exactMatch) {
+    const target = Number(exactMatch[1]);
+    if (!Number.isFinite(target)) return true;
+    return Math.abs(num - target) < eps;
+  }
+
+  // Ignore incomplete operator/range input while user is mid-typing
+  if (/^[><=\-\.\d\s]+$/.test(cleaned)) {
+    return true;
+  }
+
+  return false;
 }
 
 export function isCashInTransaction(tx: Pick<Transaction, 'type' | 'register'>): boolean {
@@ -197,6 +255,7 @@ export function filterAndSummarizeCashFlow(
     startDate = '',
     endDate = '',
     search = '',
+    amountQuery = '',
   } = options;
 
   const q = search.trim().toLowerCase();
@@ -212,9 +271,11 @@ export function filterAndSummarizeCashFlow(
     if (register !== 'all' && t.register !== register) return false;
     if (startDate && t.date < startDate) return false;
     if (endDate && t.date > endDate) return false;
+    if (amountQuery && !matchesAmountQuery(Number(t.amount) || 0, amountQuery)) return false;
     if (q) {
-      const hay = `${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${t.staffName || ''} ${t.supplierName || ''} ${t.invoiceNumber || ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+      const amtNum = Number(t.amount) || 0;
+      const hay = `${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${t.staffName || ''} ${t.supplierName || ''} ${t.invoiceNumber || ''} ${amtNum} ${amtNum.toFixed(2)}`.toLowerCase();
+      if (!hay.includes(q.replace(/,/g, ''))) return false;
     }
     return true;
   });
@@ -298,7 +359,15 @@ export function findDuplicateMatches(
 
     const exRef = String(existing.referenceId || '').trim().toLowerCase();
     const exInv = String(existing.invoiceNumber || '').trim().toLowerCase();
-    if ((candRef && exRef && candRef === exRef) || (candInv && exInv && candInv === exInv)) {
+    const isSyntheticRef = (r: string) =>
+      r === 'tc-track-only' ||
+      r.startsWith('advance bill (') ||
+      r.startsWith('advance return (');
+    const isRealRefMatch =
+      Boolean(candRef && exRef && candRef === exRef) &&
+      !isSyntheticRef(candRef) &&
+      !(Boolean(candidate.staffName || existing.staffName) && !/\d/.test(candRef));
+    if (isRealRefMatch || (candInv && exInv && candInv === exInv)) {
       exact.push(existing);
       continue;
     }
@@ -340,11 +409,24 @@ export function findExistingDuplicateIds(transactions: Transaction[]): Set<strin
     bySignature.set(sig, list);
 
     const refKey = String(t.referenceId || '').trim().toLowerCase();
-    if (refKey) {
+    const isSyntheticRefMarker =
+      refKey === 'tc-track-only' ||
+      refKey.startsWith('advance bill (') ||
+      refKey.startsWith('advance return (');
+    const isStaffDesignationRef = Boolean(t.staffName) && !/\d/.test(refKey);
+    if (refKey && !isSyntheticRefMarker && !isStaffDesignationRef) {
       const rSig = `${t.register}|ref:${refKey}|${amtKey}`;
       const rList = byRef.get(rSig) || [];
       rList.push(t.id);
       byRef.set(rSig, rList);
+    }
+
+    const invKey = String(t.invoiceNumber || '').trim().toLowerCase();
+    if (invKey) {
+      const iSig = `${t.register}|inv:${invKey}|${amtKey}`;
+      const iList = byRef.get(iSig) || [];
+      iList.push(t.id);
+      byRef.set(iSig, iList);
     }
   }
 

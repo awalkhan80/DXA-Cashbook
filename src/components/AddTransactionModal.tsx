@@ -20,7 +20,12 @@ import {
   isExpenseAdvanceCategory,
   isSalaryOrAdvanceCategory,
 } from '../data/defaultAccounts';
-import { computeStaffAdvanceLedger } from '../utils/staffExpenseAdvances';
+import {
+  TRACK_ONLY_ADVANCE_SOURCE,
+  computeStaffAdvanceLedger,
+  isBillAgainstAdvanceTx,
+  isTrackOnlyAdvanceTx,
+} from '../utils/staffExpenseAdvances';
 import {
   CATEGORY_OPTIONS_BY_TYPE,
   EntryRegister,
@@ -93,6 +98,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [subCategory, setSubCategory] = useState('');
   const [customSubCategory, setCustomSubCategory] = useState('');
   const [settledAgainstAdvance, setSettledAgainstAdvance] = useState(false);
+  const [trackOnlyAdvance, setTrackOnlyAdvance] = useState(false);
   const [selectedAdvanceId, setSelectedAdvanceId] = useState('');
   const [selectedStaffId, setSelectedStaffId] = useState<string>(activeStaff[0]?.id || 'staff_01');
   const [staffDesignation, setStaffDesignation] = useState<string>(activeStaff[0]?.designation || '');
@@ -214,6 +220,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         editingTransaction.advanceAction === 'bill_against_advance' ||
           isExpenseAdvanceCategory(editingTransaction.sourceAccount)
       );
+      setTrackOnlyAdvance(isTrackOnlyAdvanceTx(editingTransaction));
       setSelectedAdvanceId(editingTransaction.advanceTransactionId || '');
     } else {
       // Restore draft if user was interrupted by a refresh or error
@@ -264,6 +271,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         setSubCategory('');
         setCustomSubCategory('');
         setSettledAgainstAdvance(false);
+        setTrackOnlyAdvance(false);
         setSelectedAdvanceId('');
         setDate(new Date().toISOString().split('T')[0]);
       }
@@ -482,7 +490,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   if (editingTransaction && editingTransaction.status === 'posted') {
     const oldAmt = editingTransaction.amount || 0;
     const oldType = editingTransaction.type;
-    const isOutflow = oldType === 'expense' || oldType === 'shortage' || oldType === 'transfer';
+    const oldDidNotDeductCash =
+      isBillAgainstAdvanceTx(editingTransaction) || isTrackOnlyAdvanceTx(editingTransaction);
+    const isOutflow =
+      !oldDidNotDeductCash &&
+      (oldType === 'expense' || oldType === 'shortage' || oldType === 'transfer');
     const isInflow =
       oldType === 'receipt' ||
       oldType === 'bank_withdrawal' ||
@@ -498,8 +510,16 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     }
   }
 
+  const isTrackOnlyModeSave =
+    type === 'expense' &&
+    !settledAgainstAdvance &&
+    !isAdvSubBill &&
+    (isStaffExpAdvCat || isAdvSubGiven) &&
+    trackOnlyAdvance;
+
   const willBeNegative =
     !settledAgainstAdvance &&
+    !isTrackOnlyModeSave &&
     register !== 'bank_payment' &&
     register !== 'general' &&
     (type === 'expense' || type === 'shortage' || type === 'transfer') &&
@@ -562,18 +582,27 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     }
 
     const isBillSettleMode = type === 'expense' && (settledAgainstAdvance || isAdvSubBill);
-    const effectiveRegister = isBillSettleMode ? 'general' : register;
+    const isTrackOnlyAdvSave =
+      !isBillSettleMode &&
+      type === 'expense' &&
+      (isStaffExpAdvCat || isAdvSubGiven) &&
+      trackOnlyAdvance;
+    const effectiveRegister = isBillSettleMode || isTrackOnlyAdvSave ? 'general' : register;
 
-    const { sourceAccount: source, targetAccount: target } = resolveDoubleEntryAccounts(
+    const resolvedAccounts = resolveDoubleEntryAccounts(
       effectiveRegister,
       type,
       resolvedCategory,
       isBillSettleMode
         ? STAFF_EXPENSE_ADVANCE_CATEGORY
-        : effectiveRegister === 'general'
-          ? 'Capital From Owner'
-          : editingTransaction?.sourceAccount
+        : isTrackOnlyAdvSave
+          ? TRACK_ONLY_ADVANCE_SOURCE
+          : effectiveRegister === 'general'
+            ? 'Capital From Owner'
+            : editingTransaction?.sourceAccount
     );
+    const source = isTrackOnlyAdvSave ? TRACK_ONLY_ADVANCE_SOURCE : resolvedAccounts.sourceAccount;
+    const target = resolvedAccounts.targetAccount;
 
     const cleanDesignation = staffDesignation.trim().slice(0, 80);
     const cleanSub = resolvedSubCategory.trim().slice(0, 120);
@@ -601,9 +630,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
               editingTransaction.supplierName !== editingTransaction.staffName
                 ? editingTransaction.supplierName.slice(0, 120)
                 : selectedStaff.name.slice(0, 120),
-            referenceId:
-              cleanDesignation ||
-              (settledAgainstAdvance ? `Advance Bill (${effectiveAdvanceId})` : undefined),
+            referenceId: isTrackOnlyAdvSave
+              ? 'TC-TRACK-ONLY'
+              : cleanDesignation && cleanDesignation.toUpperCase() !== 'TC-TRACK-ONLY'
+                ? cleanDesignation
+                : settledAgainstAdvance
+                  ? `Advance Bill (${effectiveAdvanceId})`
+                  : undefined,
           }
         : isDamageReceived && editingTransaction
           ? {
@@ -972,6 +1005,25 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                     </span>
                     <span className="block text-[11px] text-indigo-700 mt-0.5">
                       Settles an actual operational bill against an existing Staff Expense Advance ID without deducting cash drawers or employee salary.
+                    </span>
+                  </div>
+                </label>
+              )}
+
+              {(isStaffExpAdvCat || isAdvSubGiven) && !isAdvSubBill && !isAdvSubReturn && (
+                <label className="flex items-start gap-2.5 bg-sky-50 border border-sky-200 rounded-xl px-3.5 py-2.5 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={trackOnlyAdvance}
+                    onChange={(e) => setTrackOnlyAdvance(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-sky-300 text-sky-600"
+                  />
+                  <div>
+                    <span className="font-bold text-sky-900">
+                      Already Paid in Expenses — Track Only (Do Not Deduct Cash Again)
+                    </span>
+                    <span className="block text-[11px] text-sky-700 mt-0.5">
+                      Keeps this entry in the staff advance balance without deducting Ticket Counter Cash or Supermarket Cash a second time.
                     </span>
                   </div>
                 </label>

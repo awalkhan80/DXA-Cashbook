@@ -18,6 +18,7 @@ import {
   buildBillAgainstAdvancePayload,
   buildGiveAdvancePayload,
   computeStaffAdvanceLedger,
+  isTrackOnlyAdvanceTx,
 } from '../utils/staffExpenseAdvances';
 import { createClientRequestId } from '../services/firestoreLedger';
 import {
@@ -43,6 +44,11 @@ interface TicketCounterAdvancePanelProps {
     clientRequestId: string
   ) => Promise<void>;
   onOpenEditModal?: (tx: Transaction) => void;
+  onUpdateTransaction?: (
+    id: string,
+    expectedVersion: number,
+    updated: Partial<Transaction>
+  ) => Promise<void>;
   onDeleteTransaction?: (id: string) => void;
 }
 
@@ -58,6 +64,7 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
   staffExpenseAdvances = [],
   onAddTransaction,
   onOpenEditModal,
+  onUpdateTransaction,
   onDeleteTransaction,
 }) => {
   const activeStaff = useMemo(
@@ -188,8 +195,47 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
   const [description, setDescription] = useState('');
   const [trackOnlyMode, setTrackOnlyMode] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [togglingTrackOnlyId, setTogglingTrackOnlyId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  const matchingExpenseByAdvId = useMemo(() => {
+    const map = new Map<string, Transaction>();
+    const postedTcExpenses = transactions.filter(
+      (t) => t && t.status === 'posted' && t.register === 'ticket_counter' && t.type === 'expense'
+    );
+    for (const adv of ticketAdvances) {
+      if (isTrackOnlyAdvanceTx(adv.tx)) continue;
+      const advAmt = Number(adv.advanceAmount) || 0;
+      const match = postedTcExpenses.find(
+        (t) =>
+          t.id !== adv.id &&
+          t.date === adv.tx.date &&
+          Math.abs((Number(t.amount) || 0) - advAmt) < 0.01
+      );
+      if (match) map.set(adv.id, match);
+    }
+    return map;
+  }, [transactions, ticketAdvances]);
+
+  const handleConvertToTrackOnly = async (advTx: Transaction) => {
+    if (!onUpdateTransaction || togglingTrackOnlyId) return;
+    setTogglingTrackOnlyId(advTx.id);
+    setFormError(null);
+    try {
+      await onUpdateTransaction(advTx.id, advTx.version || 1, {
+        register: 'general',
+        sourceAccount: TRACK_ONLY_ADVANCE_SOURCE,
+        referenceId: 'TC-TRACK-ONLY',
+      });
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Failed to convert advance to Track Only.'
+      );
+    } finally {
+      setTogglingTrackOnlyId(null);
+    }
+  };
 
   const requestIdRef = useRef<string>(createClientRequestId('tcadv'));
   const lockRef = useRef<boolean>(false);
@@ -1013,12 +1059,18 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono text-slate-800">
                       <div>AED {adv.advanceAmount.toFixed(2)}</div>
-                      {(adv.tx.sourceAccount === TRACK_ONLY_ADVANCE_SOURCE ||
-                        adv.tx.referenceId === 'TC-TRACK-ONLY') && (
+                      {isTrackOnlyAdvanceTx(adv.tx) ? (
                         <div className="text-[9px] font-sans font-bold text-sky-700">
-                          Track Only
+                          Track Only (No Cash Deducted)
                         </div>
-                      )}
+                      ) : matchingExpenseByAdvId.has(adv.id) ? (
+                        <div
+                          className="text-[9px] font-sans font-bold text-amber-700"
+                          title={`Matches ${matchingExpenseByAdvId.get(adv.id)?.description || 'expense'} on ${adv.tx.date}`}
+                        >
+                          Matches Expense ({matchingExpenseByAdvId.get(adv.id)?.id})
+                        </div>
+                      ) : null}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono text-indigo-700">
                       AED {adv.settledBills.toFixed(2)}
@@ -1070,6 +1122,29 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
                                 Edit
                               </button>
                             )}
+                            {onUpdateTransaction &&
+                              !isTrackOnlyAdvanceTx(adv.tx) &&
+                              transactions.some((t) => t.id === adv.id) && (
+                                <button
+                                  type="button"
+                                  disabled={togglingTrackOnlyId === adv.id}
+                                  onClick={() => {
+                                    const txMatch = transactions.find((t) => t.id === adv.id);
+                                    if (txMatch) void handleConvertToTrackOnly(txMatch);
+                                  }}
+                                  title="Already paid in expenses — stop deducting Ticket Counter Cash while keeping this advance balance tracked"
+                                  className={`inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[10px] font-semibold border transition disabled:opacity-60 ${
+                                    matchingExpenseByAdvId.has(adv.id)
+                                      ? 'bg-sky-600 hover:bg-sky-500 text-white border-sky-700'
+                                      : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-200'
+                                  }`}
+                                >
+                                  {togglingTrackOnlyId === adv.id ? (
+                                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                  ) : null}
+                                  Track Only
+                                </button>
+                              )}
                             {onDeleteTransaction && transactions.some((t) => t.id === adv.id) && (
                               <button
                                 type="button"

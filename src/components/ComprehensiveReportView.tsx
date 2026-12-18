@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { Transaction } from '../types/accounting';
-import { exportToExcel } from '../utils/accountingEngine';
+import { exportToExcel, matchesAmountQuery } from '../utils/accountingEngine';
 import {
   BarChart3,
   Calendar,
@@ -39,6 +39,7 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
   const [flowFilter, setFlowFilter] = useState<'all' | 'receipts' | 'payments' | 'transfers' | 'adjustments'>('all');
   const [includeReversed, setIncludeReversed] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [amountQuery, setAmountQuery] = useState('');
   const [activeSubView, setActiveSubView] = useState<'category' | 'daily' | 'entries'>('category');
 
   const safeTransactions = Array.isArray(transactions) ? transactions : [];
@@ -74,9 +75,13 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
         ) {
           return false;
         }
+        if (amountQuery.trim() && !matchesAmountQuery(Number(t.amount) || 0, amountQuery)) {
+          return false;
+        }
         if (q) {
-          const hay = `${t.description || ''} ${t.category || ''} ${t.supplierName || ''} ${t.invoiceNumber || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
+          const amtNum = Number(t.amount) || 0;
+          const hay = `${t.description || ''} ${t.category || ''} ${t.supplierName || ''} ${t.invoiceNumber || ''} ${amtNum} ${amtNum.toFixed(2)}`.toLowerCase();
+          if (!hay.includes(q.replace(/,/g, ''))) return false;
         }
         return true;
       })
@@ -94,6 +99,7 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
     selectedCategories,
     flowFilter,
     searchTerm,
+    amountQuery,
   ]);
 
   const totals = useMemo(() => {
@@ -187,6 +193,7 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
     setFlowFilter('all');
     setIncludeReversed(false);
     setSearchTerm('');
+    setAmountQuery('');
   };
 
   const applyDatePreset = (preset: 'all' | 'dec1_7' | 'today') => {
@@ -437,7 +444,21 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
                 />
                 <span>Include Reversed</span>
               </label>
-              <div className="relative w-full sm:w-56">
+              <div className="relative w-full sm:w-44">
+                <span className="absolute left-2.5 top-1.5 text-[10px] font-bold text-slate-400 pointer-events-none">
+                  AED
+                </span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Amount (e.g. 2200)"
+                  title="Filter by exact amount (2200), range (100-500), or comparison (>500, <200)"
+                  value={amountQuery}
+                  onChange={(e) => setAmountQuery(e.target.value)}
+                  className="w-full pl-10 pr-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs tabular-nums focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="relative w-full sm:w-52">
                 <Search className="absolute left-3 top-2 w-3.5 h-3.5 text-slate-400" />
                 <input
                   type="text"

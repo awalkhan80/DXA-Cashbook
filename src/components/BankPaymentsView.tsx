@@ -28,6 +28,7 @@ import {
   findDuplicateMatches,
   findExistingDuplicateIds,
   generateJournalEntries,
+  matchesAmountQuery,
 } from '../utils/accountingEngine';
 import { createClientRequestId } from '../services/firestoreLedger';
 import { readOfflineQueue } from '../services/offlineQueue';
@@ -104,6 +105,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [bankFilter, setBankFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const [amountQuery, setAmountQuery] = useState('');
   const [includeReversed, setIncludeReversed] = useState(false);
   const [onlyDuplicates, setOnlyDuplicates] = useState(false);
   const [reportTab, setReportTab] = useState<'ledger' | 'category' | 'daily'>('ledger');
@@ -168,9 +170,11 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         if (endDate && t.date > endDate) return false;
         if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
         if (bankFilter !== 'all' && t.sourceAccount !== bankFilter) return false;
+        if (amountQuery.trim() && !matchesAmountQuery(Number(t.amount) || 0, amountQuery)) return false;
         if (q) {
-          const hay = `${t.description || ''} ${t.category || ''} ${t.supplierName || ''} ${t.referenceId || ''} ${t.sourceAccount || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
+          const amtNum = Number(t.amount) || 0;
+          const hay = `${t.description || ''} ${t.category || ''} ${t.supplierName || ''} ${t.referenceId || ''} ${t.sourceAccount || ''} ${amtNum} ${amtNum.toFixed(2)}`.toLowerCase();
+          if (!hay.includes(q.replace(/,/g, ''))) return false;
         }
         return true;
       })
@@ -179,7 +183,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         if (d !== 0) return d;
         return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
       });
-  }, [allBankPayments, includeReversed, onlyDuplicates, existingDuplicateIds, startDate, endDate, categoryFilter, bankFilter, searchTerm]);
+  }, [allBankPayments, includeReversed, onlyDuplicates, existingDuplicateIds, startDate, endDate, categoryFilter, bankFilter, searchTerm, amountQuery]);
 
   const postedFiltered = useMemo(
     () => filteredPayments.filter((t) => t.status === 'posted'),
@@ -501,6 +505,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
     if (categoryFilter !== 'all') parts.push(`Category: ${categoryFilter}`);
     if (bankFilter !== 'all') parts.push(`Bank: ${bankFilter}`);
     if (searchTerm.trim()) parts.push(`Search: "${searchTerm.trim()}"`);
+    if (amountQuery.trim()) parts.push(`Amount: ${amountQuery.trim()}`);
 
     void exportBankPaymentsToExcel(postedFiltered, {
       filterSummary: parts.length > 0 ? parts.join(' | ') : 'All Bank Payments',
@@ -513,6 +518,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
     setCategoryFilter('all');
     setBankFilter('all');
     setSearchTerm('');
+    setAmountQuery('');
     setIncludeReversed(false);
     setOnlyDuplicates(false);
   };
@@ -1170,7 +1176,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
           <div>
             <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
               From Date
@@ -1239,6 +1245,25 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs focus:outline-none focus:border-blue-500"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+              Amount (AED)
+            </label>
+            <div className="relative">
+              <span className="absolute left-3 top-2 text-[11px] font-bold text-slate-400 pointer-events-none">
+                AED
+              </span>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="2200 / 100-500"
+                title="Filter by exact amount (2200), range (100-500), or comparison (>500, <200)"
+                value={amountQuery}
+                onChange={(e) => setAmountQuery(e.target.value)}
+                className="w-full pl-11 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs tabular-nums focus:outline-none focus:border-blue-500"
               />
             </div>
           </div>
