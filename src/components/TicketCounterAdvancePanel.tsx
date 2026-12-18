@@ -1,0 +1,804 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Account,
+  StaffExpenseAdvanceRecord,
+  StaffMember,
+  Transaction,
+} from '../types/accounting';
+import { DEFAULT_STAFF_LIST } from '../data/defaultStaff';
+import {
+  BASE_CHART_OF_ACCOUNTS,
+  STAFF_EXPENSE_ADVANCE_CATEGORY,
+  getExpenseSubCategoryOptions,
+  getMergedCategoryOptions,
+} from '../data/defaultAccounts';
+import {
+  buildAdvanceReturnPayload,
+  buildBillAgainstAdvancePayload,
+  buildGiveAdvancePayload,
+  computeStaffAdvanceLedger,
+} from '../utils/staffExpenseAdvances';
+import { createClientRequestId } from '../services/firestoreLedger';
+import {
+  Coins,
+  FileCheck2,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Ticket,
+  X,
+} from 'lucide-react';
+
+interface TicketCounterAdvancePanelProps {
+  transactions: Transaction[];
+  staffMembers?: StaffMember[];
+  chartAccounts?: Account[];
+  staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
+  onAddTransaction: (
+    tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
+    clientRequestId: string
+  ) => Promise<void>;
+}
+
+type PanelActionMode = 'none' | 'give_advance' | 'submit_bill' | 'return_cash';
+
+const CUSTOM_CAT_VAL = '__custom_cat__';
+const CUSTOM_SUB_VAL = '__custom_sub__';
+
+export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps> = ({
+  transactions,
+  staffMembers = DEFAULT_STAFF_LIST,
+  chartAccounts = BASE_CHART_OF_ACCOUNTS,
+  staffExpenseAdvances = [],
+  onAddTransaction,
+}) => {
+  const activeStaff = useMemo(
+    () =>
+      (staffMembers.length > 0 ? staffMembers : DEFAULT_STAFF_LIST).filter(
+        (s) => s.active !== false
+      ),
+    [staffMembers]
+  );
+
+  const ledger = useMemo(
+    () => computeStaffAdvanceLedger(transactions, activeStaff, staffExpenseAdvances),
+    [transactions, activeStaff, staffExpenseAdvances]
+  );
+
+  const ticketAdvances = useMemo(
+    () => ledger.allAdvanceRecords.filter((adv) => adv.tx.register === 'ticket_counter'),
+    [ledger.allAdvanceRecords]
+  );
+
+  const openTicketAdvances = useMemo(
+    () => ticketAdvances.filter((adv) => adv.remainingBalance > 0.005),
+    [ticketAdvances]
+  );
+
+  const totals = useMemo(() => {
+    let issued = 0;
+    let bills = 0;
+    let returned = 0;
+    let remaining = 0;
+    for (const adv of ticketAdvances) {
+      issued += adv.advanceAmount;
+      bills += adv.settledBills;
+      returned += adv.cashReturned;
+      remaining += adv.remainingBalance;
+    }
+    return {
+      issued: Math.round(issued * 100) / 100,
+      bills: Math.round(bills * 100) / 100,
+      returned: Math.round(returned * 100) / 100,
+      remaining: Math.round(remaining * 100) / 100,
+    };
+  }, [ticketAdvances]);
+
+  const billCategoryOptions = useMemo(
+    () =>
+      getMergedCategoryOptions('expense', chartAccounts).filter(
+        (c) => c !== STAFF_EXPENSE_ADVANCE_CATEGORY
+      ),
+    [chartAccounts]
+  );
+
+  const advanceSubCategories = useMemo(
+    () =>
+      getExpenseSubCategoryOptions(STAFF_EXPENSE_ADVANCE_CATEGORY).filter(
+        (s) => s.trim().toLowerCase() !== 'unspent advance returned'
+      ),
+    []
+  );
+
+  const [actionMode, setActionMode] = useState<PanelActionMode>('none');
+  const [selectedStaffName, setSelectedStaffName] = useState<string>(
+    activeStaff[0]?.name || 'Awal Khan'
+  );
+  const [selectedAdvanceId, setSelectedAdvanceId] = useState<string>('');
+  const [advSubCategory, setAdvSubCategory] = useState<string>(
+    advanceSubCategories[0] || 'Official Expense Advance'
+  );
+  const [customAdvSubCategory, setCustomAdvSubCategory] = useState('');
+  const [billCategory, setBillCategory] = useState<string>(
+    billCategoryOptions[0] || 'Café Expenses'
+  );
+  const [customBillCategory, setCustomBillCategory] = useState('');
+  const [billSubCategory, setBillSubCategory] = useState<string>(
+    getExpenseSubCategoryOptions(billCategoryOptions[0] || 'Café Expenses')[0] || ''
+  );
+  const [customBillSubCategory, setCustomBillSubCategory] = useState('');
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [supplierName, setSupplierName] = useState('');
+  const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [description, setDescription] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const requestIdRef = useRef<string>(createClientRequestId('tcadv'));
+  const lockRef = useRef<boolean>(false);
+
+  const resolvedAdvanceId = useMemo(() => {
+    if (selectedAdvanceId && openTicketAdvances.some((a) => a.id === selectedAdvanceId)) {
+      return selectedAdvanceId;
+    }
+    return openTicketAdvances[0]?.id || '';
+  }, [selectedAdvanceId, openTicketAdvances]);
+
+  const targetAdvance = useMemo(
+    () => openTicketAdvances.find((a) => a.id === resolvedAdvanceId) || null,
+    [openTicketAdvances, resolvedAdvanceId]
+  );
+
+  const resolvedBillCategory =
+    billCategory === CUSTOM_CAT_VAL
+      ? customBillCategory.trim() || billCategoryOptions[0] || 'General Expenses'
+      : billCategory;
+
+  const billSubOptions = useMemo(
+    () => getExpenseSubCategoryOptions(resolvedBillCategory),
+    [resolvedBillCategory]
+  );
+
+  const openMode = (mode: PanelActionMode, advId?: string) => {
+    setFormError(null);
+    setActionMode(mode);
+    requestIdRef.current = createClientRequestId('tcadv');
+
+    if (mode === 'give_advance') {
+      setAdvSubCategory(advanceSubCategories[0] || 'Official Expense Advance');
+      setCustomAdvSubCategory('');
+      setAmount('');
+      setDescription('');
+      setInvoiceNumber('');
+      setSupplierName('');
+    } else if (mode === 'submit_bill') {
+      const target =
+        (advId && openTicketAdvances.find((a) => a.id === advId)) ||
+        openTicketAdvances[0];
+      if (target) {
+        setSelectedAdvanceId(target.id);
+      }
+      const firstCat = billCategoryOptions[0] || 'Café Expenses';
+      setBillCategory(firstCat);
+      setCustomBillCategory('');
+      setBillSubCategory(getExpenseSubCategoryOptions(firstCat)[0] || '');
+      setCustomBillSubCategory('');
+      setAmount('');
+      setSupplierName('');
+      setInvoiceNumber('');
+      setDescription('');
+    } else if (mode === 'return_cash') {
+      const target =
+        (advId && openTicketAdvances.find((a) => a.id === advId)) ||
+        openTicketAdvances[0];
+      if (target) {
+        setSelectedAdvanceId(target.id);
+        setAmount(String(target.remainingBalance));
+      } else {
+        setAmount('');
+      }
+      setDescription('');
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (lockRef.current || isSaving) return;
+    setFormError(null);
+
+    const numAmt = Number(amount) || 0;
+    if (!Number.isFinite(numAmt) || numAmt <= 0) {
+      setFormError('Please enter a valid amount greater than 0.');
+      return;
+    }
+
+    if (actionMode === 'give_advance') {
+      const sub =
+        advSubCategory === CUSTOM_SUB_VAL
+          ? customAdvSubCategory.trim()
+          : advSubCategory;
+      if (!sub) {
+        setFormError('Please select or enter an official expense sub-category.');
+        return;
+      }
+    }
+
+    if (actionMode === 'submit_bill') {
+      if (!targetAdvance) {
+        setFormError('No open Ticket Counter advance found. Issue an advance first.');
+        return;
+      }
+      if (billCategory === CUSTOM_CAT_VAL && !customBillCategory.trim()) {
+        setFormError('Please enter a bill category name.');
+        return;
+      }
+      if (billSubCategory === CUSTOM_SUB_VAL && !customBillSubCategory.trim()) {
+        setFormError('Please enter a bill sub-category name.');
+        return;
+      }
+    }
+
+    if (actionMode === 'return_cash' && !targetAdvance) {
+      setFormError('No open Ticket Counter advance selected.');
+      return;
+    }
+
+    lockRef.current = true;
+    setIsSaving(true);
+    try {
+      let payload: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>;
+      if (actionMode === 'give_advance') {
+        const sub =
+          advSubCategory === CUSTOM_SUB_VAL
+            ? customAdvSubCategory.trim()
+            : advSubCategory;
+        payload = buildGiveAdvancePayload({
+          date,
+          register: 'ticket_counter',
+          amount: numAmt,
+          staffName: selectedStaffName,
+          subCategory: sub || 'Official Expense Advance',
+          description: description.trim(),
+          invoiceNumber,
+        });
+      } else if (actionMode === 'submit_bill' && targetAdvance) {
+        const sub =
+          billSubCategory === CUSTOM_SUB_VAL
+            ? customBillSubCategory.trim()
+            : billSubCategory || billSubOptions[0] || 'Bills Submitted Against Advance';
+        payload = buildBillAgainstAdvancePayload({
+          date,
+          amount: numAmt,
+          staffName: targetAdvance.staffName,
+          category: resolvedBillCategory,
+          subCategory: sub,
+          supplierName,
+          invoiceNumber,
+          description: description.trim(),
+          advanceTransactionId: targetAdvance.id,
+        });
+      } else if (actionMode === 'return_cash' && targetAdvance) {
+        payload = buildAdvanceReturnPayload({
+          date,
+          register: 'ticket_counter',
+          amount: numAmt,
+          staffName: targetAdvance.staffName,
+          description: description.trim(),
+          advanceTransactionId: targetAdvance.id,
+        });
+      } else {
+        return;
+      }
+
+      await onAddTransaction(payload, requestIdRef.current);
+      requestIdRef.current = createClientRequestId('tcadv');
+      setActionMode('none');
+      setAmount('');
+      setDescription('');
+      setSupplierName('');
+      setInvoiceNumber('');
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Failed to save entry to cloud ledger.'
+      );
+    } finally {
+      lockRef.current = false;
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+            <Coins className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
+              <span>Ticket Counter Official Expense Advance Accounting</span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-semibold">
+                <Ticket className="w-3 h-3" /> Linked to Ticket Counter
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Advance paid from Ticket Counter Cash deducts counter cash immediately. Submitted bills are deducted from that Staff Advance balance (no double cash deduction), and unspent cash returns to Ticket Counter Cash.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => openMode(actionMode === 'give_advance' ? 'none' : 'give_advance')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition shadow-sm"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Pay Official Advance
+          </button>
+          {openTicketAdvances.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => openMode(actionMode === 'submit_bill' ? 'none' : 'submit_bill')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold transition shadow-sm"
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                Deduct Bill from Advance
+              </button>
+              <button
+                type="button"
+                onClick={() => openMode(actionMode === 'return_cash' ? 'none' : 'return_cash')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition shadow-sm"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Return Cash
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Inline Entry Form */}
+      {actionMode !== 'none' && (
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-700">
+              {actionMode === 'give_advance'
+                ? 'Pay Official Expense Advance from Ticket Counter Cash'
+                : actionMode === 'submit_bill'
+                  ? 'Deduct Submitted Bill from Staff Official Advance'
+                  : 'Deposit Unspent Cash Returned into Ticket Counter'}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionMode('none')}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {actionMode === 'give_advance' ? (
+              <>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Staff Name *
+                  </label>
+                  <select
+                    value={selectedStaffName}
+                    onChange={(e) => setSelectedStaffName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-900"
+                  >
+                    {activeStaff.map((s) => (
+                      <option key={s.id} value={s.name}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Sub-Category *
+                  </label>
+                  <select
+                    value={advSubCategory}
+                    onChange={(e) => {
+                      setAdvSubCategory(e.target.value);
+                      if (e.target.value !== CUSTOM_SUB_VAL) setCustomAdvSubCategory('');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-900"
+                  >
+                    {advanceSubCategories.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_SUB_VAL}>+ Custom Sub-Category...</option>
+                  </select>
+                  {advSubCategory === CUSTOM_SUB_VAL && (
+                    <input
+                      type="text"
+                      placeholder="Custom sub-category..."
+                      value={customAdvSubCategory}
+                      onChange={(e) => setCustomAdvSubCategory(e.target.value)}
+                      className="mt-1.5 w-full px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs"
+                    />
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                  Ticket Counter Official Advance ID *
+                </label>
+                <select
+                  value={resolvedAdvanceId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedAdvanceId(nextId);
+                    if (actionMode === 'return_cash') {
+                      const match = openTicketAdvances.find((a) => a.id === nextId);
+                      if (match) setAmount(String(match.remainingBalance));
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-900"
+                >
+                  {openTicketAdvances.map((adv) => (
+                    <option key={adv.id} value={adv.id}>
+                      [{adv.id}] {adv.staffName} • {adv.subCategory} — Paid AED{' '}
+                      {adv.advanceAmount.toFixed(2)} (Balance AED {adv.remainingBalance.toFixed(2)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {actionMode === 'submit_bill' && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Bill Category *
+                  </label>
+                  <select
+                    value={billCategory}
+                    onChange={(e) => {
+                      const nextCat = e.target.value;
+                      setBillCategory(nextCat);
+                      setCustomBillCategory('');
+                      const opts = getExpenseSubCategoryOptions(
+                        nextCat === CUSTOM_CAT_VAL ? '' : nextCat
+                      );
+                      setBillSubCategory(opts[0] || '');
+                      setCustomBillSubCategory('');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-900"
+                  >
+                    {billCategoryOptions.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_CAT_VAL}>+ Custom Category...</option>
+                  </select>
+                  {billCategory === CUSTOM_CAT_VAL && (
+                    <input
+                      type="text"
+                      placeholder="Custom bill category..."
+                      value={customBillCategory}
+                      onChange={(e) => setCustomBillCategory(e.target.value)}
+                      className="mt-1.5 w-full px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Bill Sub-Category *
+                  </label>
+                  <select
+                    value={billSubCategory}
+                    onChange={(e) => {
+                      setBillSubCategory(e.target.value);
+                      if (e.target.value !== CUSTOM_SUB_VAL) setCustomBillSubCategory('');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-900"
+                  >
+                    {billSubOptions.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_SUB_VAL}>+ Custom Sub-Category...</option>
+                  </select>
+                  {billSubCategory === CUSTOM_SUB_VAL && (
+                    <input
+                      type="text"
+                      placeholder="Custom sub-category..."
+                      value={customBillSubCategory}
+                      onChange={(e) => setCustomBillSubCategory(e.target.value)}
+                      className="mt-1.5 w-full px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs"
+                    />
+                  )}
+                </div>
+              </>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                {actionMode === 'submit_bill'
+                  ? 'Bill Amount (AED) *'
+                  : actionMode === 'return_cash'
+                    ? 'Returned Cash (AED) *'
+                    : 'Advance Paid (AED) *'}
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                placeholder="0.00"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-900 tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                Date *
+              </label>
+              <input
+                type="date"
+                required
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-900"
+              />
+            </div>
+
+            {actionMode === 'submit_bill' && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Supplier / Shop
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Vendor name..."
+                    value={supplierName}
+                    onChange={(e) => setSupplierName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Bill / Invoice #
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="INV-001"
+                    value={invoiceNumber}
+                    onChange={(e) => setInvoiceNumber(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs"
+                  />
+                </div>
+              </>
+            )}
+
+            <div className={actionMode === 'give_advance' ? 'sm:col-span-2' : 'sm:col-span-2'}>
+              <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                Purpose / Notes
+              </label>
+              <input
+                type="text"
+                placeholder={
+                  actionMode === 'give_advance'
+                    ? 'Reason / items to buy...'
+                    : actionMode === 'submit_bill'
+                      ? 'Bill items details...'
+                      : 'Cash return notes...'
+                }
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs"
+              />
+            </div>
+          </div>
+
+          {actionMode === 'submit_bill' && targetAdvance && (
+            <div className="text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2">
+              Deducting from <strong>{targetAdvance.staffName}</strong>&apos;s advance{' '}
+              <span className="font-mono font-semibold">[{targetAdvance.id}]</span> (Current
+              remaining balance:{' '}
+              <strong>AED {targetAdvance.remainingBalance.toFixed(2)}</strong>). Ticket Counter Cash
+              will NOT be deducted again.
+            </div>
+          )}
+
+          {formError && (
+            <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+              {formError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setActionMode('none')}
+              className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-100"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isSaving}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-bold transition disabled:opacity-60 ${
+                actionMode === 'give_advance'
+                  ? 'bg-amber-600 hover:bg-amber-500'
+                  : actionMode === 'submit_bill'
+                    ? 'bg-indigo-500 hover:bg-indigo-600'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
+              }`}
+            >
+              {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {actionMode === 'give_advance'
+                ? 'Pay Advance from Ticket Counter'
+                : actionMode === 'submit_bill'
+                  ? 'Deduct Bill from Advance'
+                  : 'Deposit Returned Cash'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Summary & Per-Advance Table */}
+      {ticketAdvances.length > 0 && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
+              <div className="text-[11px] font-medium text-slate-500">Paid from Ticket Counter</div>
+              <div className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">
+                AED {totals.issued.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </div>
+            </div>
+            <div className="bg-indigo-50 border border-indigo-200 rounded-xl px-3.5 py-2.5">
+              <div className="text-[11px] font-medium text-indigo-700">Bills Deducted</div>
+              <div className="text-sm font-bold text-indigo-900 mt-0.5 tabular-nums">
+                AED {totals.bills.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </div>
+            </div>
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5">
+              <div className="text-[11px] font-medium text-emerald-700">Returned to Counter</div>
+              <div className="text-sm font-bold text-emerald-900 mt-0.5 tabular-nums">
+                AED {totals.returned.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </div>
+            </div>
+            <div
+              className={`rounded-xl px-3.5 py-2.5 border ${
+                totals.remaining > 0.005
+                  ? 'bg-amber-50 border-amber-200'
+                  : 'bg-emerald-50 border-emerald-200'
+              }`}
+            >
+              <div className="text-[11px] font-medium text-slate-600">Open Balance With Staff</div>
+              <div
+                className={`text-sm font-bold mt-0.5 tabular-nums ${
+                  totals.remaining > 0.005 ? 'text-amber-800' : 'text-emerald-700'
+                }`}
+              >
+                AED {totals.remaining.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-100 rounded-xl">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-100 text-slate-500 font-semibold text-[11px] uppercase">
+                  <th className="py-2.5 px-3">Staff Member</th>
+                  <th className="py-2.5 px-3">Sub-Category</th>
+                  <th className="py-2.5 px-3">Advance ID</th>
+                  <th className="py-2.5 px-3 text-right">Paid (TC)</th>
+                  <th className="py-2.5 px-3 text-right">Bills Deducted</th>
+                  <th className="py-2.5 px-3 text-right">Returned (TC)</th>
+                  <th className="py-2.5 px-3 text-right">Balance</th>
+                  <th className="py-2.5 px-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {ticketAdvances.map((adv) => (
+                  <tr key={adv.id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">
+                      <div>{adv.staffName}</div>
+                      <div className="text-[10px] font-mono text-slate-400">{adv.tx.date}</div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
+                        {adv.subCategory}
+                      </span>
+                      {adv.bills.length > 0 && (
+                        <div className="mt-1 space-y-0.5">
+                          {adv.bills.map((b) => (
+                            <div
+                              key={b.id}
+                              className="text-[10px] text-indigo-700 font-medium"
+                            >
+                              - {b.subCategory || b.category}: AED {(Number(b.amount) || 0).toFixed(2)}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
+                      <div>{adv.id}</div>
+                      <span
+                        className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-sans font-bold ${
+                          adv.status === 'settled'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : adv.status === 'partially_settled'
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        {adv.status === 'settled'
+                          ? 'Settled'
+                          : adv.status === 'partially_settled'
+                            ? 'Partial'
+                            : 'Open'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-slate-800">
+                      AED {adv.advanceAmount.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-indigo-700">
+                      AED {adv.settledBills.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
+                      AED {adv.cashReturned.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold">
+                      <span
+                        className={
+                          adv.remainingBalance > 0.005 ? 'text-amber-700' : 'text-emerald-700'
+                        }
+                      >
+                        AED {adv.remainingBalance.toFixed(2)}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      {adv.remainingBalance > 0.005 ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openMode('submit_bill', adv.id)}
+                            className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                          >
+                            + Deduct Bill
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openMode('return_cash', adv.id)}
+                            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
+                          >
+                            Return
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-emerald-700">Cleared</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

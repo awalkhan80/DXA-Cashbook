@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Transaction } from '../types/accounting';
+import {
+  Account,
+  StaffExpenseAdvanceRecord,
+  StaffMember,
+  Transaction,
+} from '../types/accounting';
 import { calculateBalances, findExistingDuplicateIds } from '../utils/accountingEngine';
+import { TicketCounterAdvancePanel } from './TicketCounterAdvancePanel';
 import { Ticket, Store, PlusCircle, Search, History, RotateCcw, AlertCircle, AlertTriangle, Edit3, Database, Trash2, X, Table2 } from 'lucide-react';
 
 interface CashbookViewProps {
@@ -12,6 +18,13 @@ interface CashbookViewProps {
   onReverseTransaction: (id: string) => void;
   onDeleteTransaction?: (id: string) => void;
   onClearTransactions?: (register: 'ticket_counter' | 'supermarket' | 'all') => void;
+  onAddTransaction?: (
+    tx: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>,
+    clientRequestId: string
+  ) => Promise<void>;
+  staffMembers?: StaffMember[];
+  chartAccounts?: Account[];
+  staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
 }
 
 export const CashbookView: React.FC<CashbookViewProps> = ({
@@ -22,7 +35,11 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
   onOpenEditModal,
   onReverseTransaction,
   onDeleteTransaction,
-  onClearTransactions
+  onClearTransactions,
+  onAddTransaction,
+  staffMembers,
+  chartAccounts,
+  staffExpenseAdvances,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
@@ -127,6 +144,16 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
           </div>
         </div>
       </div>
+
+      {register === 'ticket_counter' && onAddTransaction && (
+        <TicketCounterAdvancePanel
+          transactions={safeTransactions}
+          staffMembers={staffMembers}
+          chartAccounts={chartAccounts}
+          staffExpenseAdvances={staffExpenseAdvances}
+          onAddTransaction={onAddTransaction}
+        />
+      )}
 
       {/* Duplicate Entry Alert Banner */}
       {duplicateIds.size > 0 && (

@@ -1467,6 +1467,10 @@ export default function App() {
           <CashbookView
             transactions={transactions}
             register="ticket_counter"
+            staffMembers={staffMembers}
+            chartAccounts={chartAccounts}
+            staffExpenseAdvances={staffExpenseAdvances}
+            onAddTransaction={handleAddTransaction}
             onOpenAddModal={() => {
               setEditingTransaction(null);
               setAddModalMode('single');
