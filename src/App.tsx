@@ -1438,6 +1438,8 @@ export default function App() {
         {activeTab === 'dashboard' && (
           <DashboardView
             transactions={transactions}
+            staffMembers={staffMembers}
+            staffExpenseAdvances={staffExpenseAdvances}
             setActiveTab={setActiveTab}
             onOpenAddModal={() => {
               setEditingTransaction(null);
@@ -1616,6 +1618,7 @@ export default function App() {
         {activeTab === 'combined_expenses' && (
           <CombinedExpenseReportView
             transactions={transactions}
+            staffMembers={staffMembers}
             staffExpenseAdvances={staffExpenseAdvances}
           />
         )}

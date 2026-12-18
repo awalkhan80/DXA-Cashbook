@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { StaffExpenseAdvanceRecord, Transaction } from '../types/accounting';
+import {
+  StaffExpenseAdvanceRecord,
+  StaffMember,
+  Transaction,
+} from '../types/accounting';
 import { ReceiptText, Calendar, Download, Tag, Layers, Coins } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -10,11 +14,13 @@ import {
 
 interface CombinedExpenseReportViewProps {
   transactions: Transaction[];
+  staffMembers?: StaffMember[];
   staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
 }
 
 export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps> = ({
   transactions,
+  staffMembers = [],
   staffExpenseAdvances = [],
 }) => {
   const [startDate, setStartDate] = useState('');
@@ -109,8 +115,8 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
   );
 
   const advanceLedger = useMemo(
-    () => computeStaffAdvanceLedger(transactions, [], staffExpenseAdvances),
-    [transactions, staffExpenseAdvances]
+    () => computeStaffAdvanceLedger(transactions, staffMembers, staffExpenseAdvances),
+    [transactions, staffMembers, staffExpenseAdvances]
   );
 
   // Total operational expenses = direct expenses + settled bills against advances
@@ -215,6 +221,24 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
       XLSX.utils.json_to_sheet(subRows),
       'Sub-Category Summary'
     );
+
+    if (advanceLedger.staffSummaries.length > 0) {
+      const empRows = advanceLedger.staffSummaries.map((s) => ({
+        'Employee Name': s.staffName,
+        'Advance Count': s.advanceCount,
+        'Bills Submitted Count': s.billCount,
+        'Advance Paid (AED)': s.advanceGiven,
+        'Bills Deducted (AED)': s.billsSubmitted,
+        'Cash Returned (AED)': s.cashReturned,
+        'Remaining Balance (AED)': s.remainingBalance,
+        'Last Activity': s.lastActivityDate,
+      }));
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(empRows),
+        'Advance Balance by Employee'
+      );
+    }
 
     if (advanceLedger.allAdvanceRecords.length > 0) {
       const advRows = advanceLedger.allAdvanceRecords.map((a) => ({
@@ -565,7 +589,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
         <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-bold text-slate-900 flex items-center">
-              <Coins className="w-4 h-4 mr-2 text-amber-600" /> Staff Expense Advance Receivable Ledger
+              <Coins className="w-4 h-4 mr-2 text-amber-600" /> Office Expense Advance Balance by Employee
             </h3>
             <p className="text-xs text-slate-500">
               Separate operational receivable ledger settled strictly against each Advance ID (excluded from Payroll Salary Deductions).
@@ -575,6 +599,57 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
             {advanceLedger.openAdvanceRecords.length} Open Advance ID(s)
           </span>
         </div>
+
+        {advanceLedger.staffSummaries.length > 0 && (
+          <div className="overflow-x-auto border-b border-slate-100 bg-amber-50/30">
+            <table className="w-full text-left text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-amber-100 text-slate-500 font-semibold text-[11px] uppercase">
+                  <th className="py-2.5 px-4">Employee</th>
+                  <th className="py-2.5 px-4 text-right">Advance Paid</th>
+                  <th className="py-2.5 px-4 text-right">Bills Deducted</th>
+                  <th className="py-2.5 px-4 text-right">Cash Returned</th>
+                  <th className="py-2.5 px-4 text-right">Remaining Balance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-amber-100/70">
+                {advanceLedger.staffSummaries.map((row) => (
+                  <tr key={row.staffName} className="hover:bg-amber-50/60">
+                    <td className="py-2.5 px-4 font-bold text-slate-900">
+                      {row.staffName}
+                      <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                        ({row.advanceCount} adv • {row.billCount} bill{row.billCount === 1 ? '' : 's'})
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono text-slate-800">
+                      AED {row.advanceGiven.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono text-indigo-700">
+                      -AED {row.billsSubmitted.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono text-emerald-700">
+                      -AED {row.cashReturned.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono font-bold">
+                      <span
+                        className={
+                          row.remainingBalance > 0.005
+                            ? 'text-amber-700'
+                            : row.remainingBalance < -0.005
+                              ? 'text-rose-700'
+                              : 'text-emerald-700'
+                        }
+                      >
+                        AED {row.remainingBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {row.remainingBalance < -0.005 ? ' (Due)' : ''}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs sm:text-sm">

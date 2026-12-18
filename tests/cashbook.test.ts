@@ -1147,6 +1147,101 @@ test('Staff Expense Advance is an Operational Asset Receivable strictly separate
   assert.equal(isolatedLedger.staffSummaries[0].remainingBalance, 0);
 });
 
+test('Multi-advance per-employee balance aggregates issued advances, deducted bills, and partial returns without double cash deduction', () => {
+  const makePosted = (
+    id: string,
+    payload: Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'>
+  ): Transaction => ({
+    ...payload,
+    id,
+    timestamp: '2026-12-18T10:00:00Z',
+    status: 'posted',
+    journalEntries: [{ debitAccount: payload.targetAccount, creditAccount: payload.sourceAccount, amount: payload.amount }],
+  });
+
+  const opening: Transaction = {
+    ...INITIAL_TRANSACTIONS[0],
+    id: 'open_tc_multi',
+    date: '2026-12-18',
+    register: 'ticket_counter',
+    type: 'opening_balance',
+    amount: 2000,
+    totalPaid: 2000,
+    status: 'posted',
+  };
+
+  const adv1 = makePosted(
+    'adv_emp_1',
+    buildGiveAdvancePayload({
+      date: '2026-12-18',
+      register: 'ticket_counter',
+      amount: 600,
+      staffName: 'Awal Khan',
+      subCategory: 'Official Expense Advance',
+    })
+  );
+  const adv2 = makePosted(
+    'adv_emp_2',
+    buildGiveAdvancePayload({
+      date: '2026-12-19',
+      register: 'ticket_counter',
+      amount: 400,
+      staffName: 'Awal Khan',
+      subCategory: 'Fuel Advance',
+    })
+  );
+
+  // Bill submitted with slightly different casing on staffName still maps to adv_emp_1
+  const bill1 = makePosted(
+    'bill_emp_1',
+    buildBillAgainstAdvancePayload({
+      date: '2026-12-19',
+      amount: 250,
+      staffName: 'awal khan',
+      category: 'Office Supplies',
+      subCategory: 'Stationery',
+      advanceTransactionId: 'adv_emp_1',
+    })
+  );
+  const bill2 = makePosted(
+    'bill_emp_2',
+    buildBillAgainstAdvancePayload({
+      date: '2026-12-20',
+      amount: 150,
+      staffName: 'Awal Khan',
+      category: 'Buggy Fuel & Petrol',
+      subCategory: 'Quad / Buggy Petrol',
+      advanceTransactionId: 'adv_emp_2',
+    })
+  );
+  const ret1 = makePosted(
+    'ret_emp_1',
+    buildAdvanceReturnPayload({
+      date: '2026-12-20',
+      register: 'ticket_counter',
+      amount: 100,
+      staffName: 'Awal Khan',
+      advanceTransactionId: 'adv_emp_1',
+    })
+  );
+
+  const ledger = computeStaffAdvanceLedger([opening, adv1, adv2, bill1, bill2, ret1]);
+  assert.equal(ledger.staffSummaries.length, 1);
+  assert.equal(ledger.staffSummaries[0].staffName, 'Awal Khan');
+  assert.equal(ledger.staffSummaries[0].advanceGiven, 1000);
+  assert.equal(ledger.staffSummaries[0].billsSubmitted, 400);
+  assert.equal(ledger.staffSummaries[0].cashReturned, 100);
+  assert.equal(ledger.staffSummaries[0].remainingBalance, 500);
+  assert.equal(ledger.staffSummaries[0].advanceCount, 2);
+  assert.equal(ledger.staffSummaries[0].billCount, 2);
+
+  const bal = calculateBalances([opening, adv1, adv2, bill1, bill2, ret1]);
+  // Cash: 2000 - 600 - 400 + 100 = 1100 (bills do NOT double-deduct drawer cash)
+  assert.equal(bal.ticketCounterCash, 1100);
+  assert.equal(bal.staffExpenseAdvanceReceivable, 500);
+  assert.equal(bal.totalExpenses, 400);
+});
+
 
 
 

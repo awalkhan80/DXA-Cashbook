@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Transaction } from '../types/accounting';
+import {
+  StaffExpenseAdvanceRecord,
+  StaffMember,
+  Transaction,
+} from '../types/accounting';
 import {
   DashboardFlowFilter,
   DashboardRegisterFilter,
@@ -7,6 +11,7 @@ import {
   filterAndSummarizeCashFlow,
   isCashInTransaction,
 } from '../utils/accountingEngine';
+import { computeStaffAdvanceLedger } from '../utils/staffExpenseAdvances';
 import {
   Ticket,
   Store,
@@ -23,10 +28,13 @@ import {
   Search,
   Table2,
   Filter,
+  Coins,
 } from 'lucide-react';
 
 interface DashboardViewProps {
   transactions: Transaction[];
+  staffMembers?: StaffMember[];
+  staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
   setActiveTab: (tab: string) => void;
   onOpenAddModal: () => void;
   onOpenMultiEntryModal?: () => void;
@@ -35,6 +43,8 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   transactions,
+  staffMembers = [],
+  staffExpenseAdvances = [],
   setActiveTab,
   onOpenAddModal,
   onOpenMultiEntryModal,
@@ -48,6 +58,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [showAllFiltered, setShowAllFiltered] = useState(false);
 
   const balances = calculateBalances(transactions);
+  const advanceLedger = useMemo(
+    () => computeStaffAdvanceLedger(transactions, staffMembers, staffExpenseAdvances),
+    [transactions, staffMembers, staffExpenseAdvances]
+  );
 
   const hasActiveFilters =
     flowFilter !== 'all' ||
@@ -204,6 +218,96 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Office Expense Advances Held by Staff (Separate from Payroll Salary Advance) */}
+      {(advanceLedger.staffSummaries.length > 0 || balances.staffExpenseAdvanceReceivable > 0.005) && (
+        <section className="bg-white rounded-2xl border border-amber-200 shadow-sm p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <Coins className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Office Expense Advance Balance by Employee
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Operational expense advances only — submitted bills deduct automatically from each employee&apos;s balance (separate from Payroll Salary Advances).
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2 text-right">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-800">
+                  Total Open Receivable
+                </div>
+                <div className="text-base font-extrabold text-amber-700 tabular-nums">
+                  AED{' '}
+                  {advanceLedger.totals.totalRemainingWithStaff.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                  })}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('expenses')}
+                className="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition whitespace-nowrap"
+              >
+                Manage &amp; Deduct Bills &rarr;
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-100 rounded-xl">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-100 text-slate-500 font-semibold text-[11px] uppercase">
+                  <th className="py-2.5 px-3">Employee</th>
+                  <th className="py-2.5 px-3 text-right">Advance Paid</th>
+                  <th className="py-2.5 px-3 text-right">Bills Deducted</th>
+                  <th className="py-2.5 px-3 text-right">Cash Returned</th>
+                  <th className="py-2.5 px-3 text-right">Remaining Balance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {advanceLedger.staffSummaries.map((row) => (
+                  <tr key={row.staffName} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">
+                      {row.staffName}
+                      <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                        ({row.advanceCount} adv, {row.billCount} bill{row.billCount === 1 ? '' : 's'})
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-slate-800 tabular-nums">
+                      AED {row.advanceGiven.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-indigo-700 tabular-nums">
+                      -AED {row.billsSubmitted.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-emerald-700 tabular-nums">
+                      -AED {row.cashReturned.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">
+                      <span
+                        className={
+                          row.remainingBalance > 0.005
+                            ? 'text-amber-700'
+                            : row.remainingBalance < -0.005
+                              ? 'text-rose-700'
+                              : 'text-emerald-700'
+                        }
+                      >
+                        AED {row.remainingBalance.toFixed(2)}
+                        {row.remainingBalance < -0.005 ? ' (Due)' : ''}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Cash In & Cash Out Filter Panel */}
       <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-5">

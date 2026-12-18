@@ -94,6 +94,46 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
     };
   }, [ticketAdvances]);
 
+  const employeeBalances = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        staffName: string;
+        issued: number;
+        bills: number;
+        returned: number;
+        remaining: number;
+        openAdvanceId: string;
+        advanceCount: number;
+        billCount: number;
+      }
+    >();
+    for (const adv of ticketAdvances) {
+      const key = adv.staffName.trim().toLowerCase();
+      const existing = map.get(key) || {
+        staffName: adv.staffName,
+        issued: 0,
+        bills: 0,
+        returned: 0,
+        remaining: 0,
+        openAdvanceId: '',
+        advanceCount: 0,
+        billCount: 0,
+      };
+      existing.issued = Math.round((existing.issued + adv.advanceAmount) * 100) / 100;
+      existing.bills = Math.round((existing.bills + adv.settledBills) * 100) / 100;
+      existing.returned = Math.round((existing.returned + adv.cashReturned) * 100) / 100;
+      existing.remaining = Math.round((existing.remaining + adv.remainingBalance) * 100) / 100;
+      existing.advanceCount += 1;
+      existing.billCount += adv.bills.length;
+      if (!existing.openAdvanceId && adv.remainingBalance > 0.005) {
+        existing.openAdvanceId = adv.id;
+      }
+      map.set(key, existing);
+    }
+    return Array.from(map.values()).sort((a, b) => b.remaining - a.remaining);
+  }, [ticketAdvances]);
+
   const billCategoryOptions = useMemo(
     () =>
       getMergedCategoryOptions('expense', chartAccounts).filter(
@@ -610,15 +650,47 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
             </div>
           </div>
 
-          {actionMode === 'submit_bill' && targetAdvance && (
-            <div className="text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2">
-              Deducting from <strong>{targetAdvance.staffName}</strong>&apos;s advance{' '}
-              <span className="font-mono font-semibold">[{targetAdvance.id}]</span> (Current
-              remaining balance:{' '}
-              <strong>AED {targetAdvance.remainingBalance.toFixed(2)}</strong>). Ticket Counter Cash
-              will NOT be deducted again.
-            </div>
-          )}
+          {(actionMode === 'submit_bill' || actionMode === 'return_cash') && targetAdvance && (() => {
+            const enteredAmt = Math.max(0, Number(amount) || 0);
+            const afterBal = Math.round((targetAdvance.remainingBalance - enteredAmt) * 100) / 100;
+            const isReturn = actionMode === 'return_cash';
+            return (
+              <div
+                className={`text-[11px] border rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${
+                  isReturn
+                    ? 'text-emerald-900 bg-emerald-50 border-emerald-200'
+                    : 'text-indigo-900 bg-indigo-50 border-indigo-200'
+                }`}
+              >
+                <span>
+                  {isReturn ? 'Returning cash against' : 'Deducting from'}{' '}
+                  <strong>{targetAdvance.staffName}</strong>&apos;s advance{' '}
+                  <span className="font-mono font-semibold">[{targetAdvance.id}]</span>
+                  {isReturn ? ' (adds back to Ticket Counter Cash).' : ' (Ticket Counter Cash will NOT be deducted again).'}
+                </span>
+                <span className="font-mono font-bold tabular-nums">
+                  Balance: AED {targetAdvance.remainingBalance.toFixed(2)}
+                  {enteredAmt > 0 ? (
+                    <>
+                      {' '}&minus; AED {enteredAmt.toFixed(2)} ={' '}
+                      <span
+                        className={
+                          afterBal < -0.005
+                            ? 'text-rose-700'
+                            : afterBal <= 0.005
+                              ? 'text-emerald-700'
+                              : 'text-amber-800'
+                        }
+                      >
+                        AED {afterBal.toFixed(2)}
+                        {afterBal < -0.005 ? ' (Due to Staff)' : afterBal <= 0.005 ? ' (Settled)' : ''}
+                      </span>
+                    </>
+                  ) : null}
+                </span>
+              </div>
+            );
+          })()}
 
           {formError && (
             <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
@@ -695,6 +767,84 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
               </div>
             </div>
           </div>
+
+          {/* Per-Employee Combined Balance Summary */}
+          {employeeBalances.length > 0 && (
+            <div className="overflow-x-auto border border-amber-200 rounded-xl bg-amber-50/20">
+              <div className="px-3 py-2 border-b border-amber-100 text-[11px] font-bold uppercase tracking-wider text-amber-900">
+                Balance by Employee (Ticket Counter Office Expense Advances)
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-amber-50/70 border-b border-amber-100 text-slate-600 font-semibold text-[11px] uppercase">
+                    <th className="py-2 px-3">Employee</th>
+                    <th className="py-2 px-3 text-right">Total Paid</th>
+                    <th className="py-2 px-3 text-right">Bills Deducted</th>
+                    <th className="py-2 px-3 text-right">Returned</th>
+                    <th className="py-2 px-3 text-right">Balance</th>
+                    <th className="py-2 px-3 text-right">Quick Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-100/70">
+                  {employeeBalances.map((emp) => (
+                    <tr key={emp.staffName} className="hover:bg-amber-50/60">
+                      <td className="py-2 px-3 font-bold text-slate-900">
+                        {emp.staffName}
+                        <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                          ({emp.advanceCount} adv, {emp.billCount} bill{emp.billCount === 1 ? '' : 's'})
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-slate-800 tabular-nums">
+                        AED {emp.issued.toFixed(2)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-indigo-700 tabular-nums">
+                        -AED {emp.bills.toFixed(2)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-emerald-700 tabular-nums">
+                        -AED {emp.returned.toFixed(2)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-bold tabular-nums">
+                        <span
+                          className={
+                            emp.remaining > 0.005
+                              ? 'text-amber-700'
+                              : emp.remaining < -0.005
+                                ? 'text-rose-700'
+                                : 'text-emerald-700'
+                          }
+                        >
+                          AED {emp.remaining.toFixed(2)}
+                          {emp.remaining < -0.005 ? ' (Due)' : ''}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {emp.openAdvanceId ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openMode('submit_bill', emp.openAdvanceId)}
+                              className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                            >
+                              + Deduct Bill
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openMode('return_cash', emp.openAdvanceId)}
+                              className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
+                            >
+                              Return
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-emerald-700">Cleared</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           <div className="overflow-x-auto border border-slate-100 rounded-xl">
             <table className="w-full text-left text-xs">

@@ -712,6 +712,48 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                           </option>
                         ))}
                       </select>
+                      {(() => {
+                        const targetAdv = openAdvancesForSelectedStaff.find(
+                          (a) => a.id === effectiveSelectedAdvanceId
+                        );
+                        const enteredAmt = Math.max(0, Number(amount) || 0);
+                        if (!targetAdv) return null;
+                        const afterBal =
+                          Math.round((targetAdv.remainingBalance - enteredAmt) * 100) / 100;
+                        return (
+                          <div className="mt-2 bg-white border border-indigo-200 rounded-lg px-2.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="text-slate-600 font-medium">
+                              {settlementMode === 'return_cash'
+                                ? 'After cash return:'
+                                : 'After bill deduction:'}
+                            </span>
+                            <span className="font-mono font-bold tabular-nums text-slate-900">
+                              AED {targetAdv.remainingBalance.toFixed(2)}
+                              {enteredAmt > 0 ? (
+                                <>
+                                  {' '}&minus; AED {enteredAmt.toFixed(2)} ={' '}
+                                  <span
+                                    className={
+                                      afterBal < -0.005
+                                        ? 'text-rose-700'
+                                        : afterBal <= 0.005
+                                          ? 'text-emerald-700'
+                                          : 'text-amber-700'
+                                    }
+                                  >
+                                    AED {afterBal.toFixed(2)}
+                                    {afterBal < -0.005
+                                      ? ' (Due to Staff)'
+                                      : afterBal <= 0.005
+                                        ? ' (Settled)'
+                                        : ''}
+                                  </span>
+                                </>
+                              ) : null}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                   ) : (
                     <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px] text-amber-900 font-medium">

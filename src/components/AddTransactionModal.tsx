@@ -1043,6 +1043,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                     onChange={(e) => {
                       const id = e.target.value;
                       setSelectedStaffId(id);
+                      setSelectedAdvanceId('');
                       const match = activeStaff.find((s) => s.id === id);
                       setStaffDesignation(match?.designation || '');
                       setStaffActionMode('none');
@@ -1083,22 +1084,62 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                     Original Staff Expense Advance ID *
                   </label>
                   {staffOpenAdvances.length > 0 ? (
-                    <select
-                      required
-                      value={effectiveAdvanceId}
-                      onChange={(e) => {
-                        setSelectedAdvanceId(e.target.value);
-                        setValidationError('');
-                      }}
-                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs font-medium text-slate-900 focus:outline-none focus:border-emerald-500"
-                    >
-                      {staffOpenAdvances.map((adv) => (
-                        <option key={adv.id} value={adv.id}>
-                          [{adv.id}] {adv.tx.date} • {adv.subCategory} — Issued AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
-                          {adv.remainingBalance.toFixed(2)})
-                        </option>
-                      ))}
-                    </select>
+                    <>
+                      <select
+                        required
+                        value={effectiveAdvanceId}
+                        onChange={(e) => {
+                          setSelectedAdvanceId(e.target.value);
+                          setValidationError('');
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs font-medium text-slate-900 focus:outline-none focus:border-emerald-500"
+                      >
+                        {staffOpenAdvances.map((adv) => (
+                          <option key={adv.id} value={adv.id}>
+                            [{adv.id}] {adv.tx.date} • {adv.subCategory} — Issued AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
+                            {adv.remainingBalance.toFixed(2)})
+                          </option>
+                        ))}
+                      </select>
+                      {(() => {
+                        const targetAdv = staffOpenAdvances.find((a) => a.id === effectiveAdvanceId);
+                        if (!targetAdv) return null;
+                        const enteredAmt = Math.max(0, numAmountPreview || 0);
+                        const afterBal =
+                          Math.round((targetAdv.remainingBalance - enteredAmt) * 100) / 100;
+                        return (
+                          <div className="mt-2 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="text-indigo-900 font-medium">
+                              {type === 'receipt' ? 'After cash return:' : 'After bill deduction:'}
+                            </span>
+                            <span className="font-mono font-bold tabular-nums text-indigo-950">
+                              AED {targetAdv.remainingBalance.toFixed(2)}
+                              {enteredAmt > 0 ? (
+                                <>
+                                  {' '}&minus; AED {enteredAmt.toFixed(2)} ={' '}
+                                  <span
+                                    className={
+                                      afterBal < -0.005
+                                        ? 'text-rose-700'
+                                        : afterBal <= 0.005
+                                          ? 'text-emerald-700'
+                                          : 'text-amber-700'
+                                    }
+                                  >
+                                    AED {afterBal.toFixed(2)}
+                                    {afterBal < -0.005
+                                      ? ' (Due to Staff)'
+                                      : afterBal <= 0.005
+                                        ? ' (Settled)'
+                                        : ''}
+                                  </span>
+                                </>
+                              ) : null}
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </>
                   ) : (
                     <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px] text-amber-900 font-medium">
                       No open Staff Expense Advance ID for {selectedStaff?.name}. Issue an operational expense advance first (separate from Payroll Salary Advance).
@@ -1106,6 +1147,28 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                   )}
                 </div>
               )}
+
+              {!requiresAdvanceId && isStaffExpAdvCat && selectedStaff && (() => {
+                const empSummary = advanceLedger.staffSummaries.find(
+                  (s) => s.staffName.trim().toLowerCase() === selectedStaff.name.trim().toLowerCase()
+                );
+                const currentBal = empSummary?.remainingBalance || 0;
+                const enteredAmt = Math.max(0, numAmountPreview || 0);
+                const nextBal = Math.round((currentBal + enteredAmt) * 100) / 100;
+                return (
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-amber-900 font-medium">
+                      {selectedStaff.name}&apos;s Office Expense Advance Balance:
+                    </span>
+                    <span className="font-mono font-bold tabular-nums text-amber-950">
+                      AED {currentBal.toFixed(2)}
+                      {enteredAmt > 0 && type === 'expense' ? (
+                        <> + AED {enteredAmt.toFixed(2)} = AED {nextBal.toFixed(2)}</>
+                      ) : null}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
