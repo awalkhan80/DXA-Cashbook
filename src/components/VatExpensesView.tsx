@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Account, StaffMember, Transaction } from '../types/accounting';
+import { Account, StaffExpenseAdvanceRecord, StaffMember, Transaction } from '../types/accounting';
 import { findDuplicateMatches } from '../utils/accountingEngine';
 import { createClientRequestId } from '../services/firestoreLedger';
 import {
@@ -39,6 +39,7 @@ interface VatExpensesViewProps {
   ) => Promise<void>;
   chartAccounts?: Account[];
   staffMembers?: StaffMember[];
+  staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
 }
 
 type ExpenseEntryMode = 'direct' | 'give_advance' | 'settle_advance';
@@ -53,6 +54,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
   onAddTransaction,
   chartAccounts = BASE_CHART_OF_ACCOUNTS,
   staffMembers = DEFAULT_STAFF_LIST,
+  staffExpenseAdvances = [],
 }) => {
   const activeStaff = useMemo(
     () =>
@@ -71,8 +73,8 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
   );
 
   const advanceLedger = useMemo(
-    () => computeStaffAdvanceLedger(transactions, activeStaff),
-    [transactions, activeStaff]
+    () => computeStaffAdvanceLedger(transactions, activeStaff, staffExpenseAdvances),
+    [transactions, activeStaff, staffExpenseAdvances]
   );
 
   const [entryMode, setEntryMode] = useState<ExpenseEntryMode>('direct');
@@ -152,6 +154,16 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
     );
   }, [advanceLedger.openAdvanceRecords, selectedStaffName]);
 
+  const effectiveSelectedAdvanceId = useMemo(() => {
+    if (
+      selectedAdvanceId &&
+      openAdvancesForSelectedStaff.some((adv) => adv.id === selectedAdvanceId)
+    ) {
+      return selectedAdvanceId;
+    }
+    return openAdvancesForSelectedStaff[0]?.id || '';
+  }, [selectedAdvanceId, openAdvancesForSelectedStaff]);
+
   const selectedStaffSummary = useMemo(() => {
     return advanceLedger.staffSummaries.find(
       (s) => s.staffName.trim().toLowerCase() === selectedStaffName.trim().toLowerCase()
@@ -204,6 +216,8 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
       );
       if (firstOpen) {
         setSelectedStaffName(firstOpen.staffName);
+        const firstOpenAdv = firstOpen.advances.find((a) => a.remainingBalance > 0.005);
+        setSelectedAdvanceId(firstOpenAdv?.id || '');
       }
       const nextSubs = getExpenseSubCategoryOptions(resolvedFormCategory);
       setSubCategory(nextSubs[0] || '');
@@ -223,14 +237,19 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
     setEntryMode('settle_advance');
     setSettlementMode(mode);
     setSelectedStaffName(staffName);
-    setSelectedAdvanceId(advanceId || '');
+    const summary = advanceLedger.staffSummaries.find(
+      (s) => s.staffName.toLowerCase() === staffName.toLowerCase()
+    );
+    const targetAdv =
+      (advanceId && summary?.advances.find((a) => a.id === advanceId)) ||
+      summary?.advances.find((a) => a.remainingBalance > 0.005);
+    setSelectedAdvanceId(targetAdv?.id || advanceId || '');
     setSaveError(null);
     setDupError('');
     if (mode === 'return_cash') {
-      const summary = advanceLedger.staffSummaries.find(
-        (s) => s.staffName.toLowerCase() === staffName.toLowerCase()
-      );
-      if (summary && summary.remainingBalance > 0) {
+      if (targetAdv && targetAdv.remainingBalance > 0) {
+        setAmount(String(targetAdv.remainingBalance));
+      } else if (summary && summary.remainingBalance > 0) {
         setAmount(String(summary.remainingBalance));
       }
       setRegister('ticket_counter');
@@ -319,6 +338,13 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
       return;
     }
 
+    if (entryMode === 'settle_advance' && !effectiveSelectedAdvanceId) {
+      setSaveError(
+        `No open Staff Expense Advance ID found for ${selectedStaffName}. First issue an expense advance under Give Advance.`
+      );
+      return;
+    }
+
     submitLockRef.current = true;
     setIsSaving(true);
     setSaveError(null);
@@ -346,7 +372,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
             staffName: selectedStaffName,
             description: description.trim(),
             referenceId: receiptReference,
-            advanceTransactionId: selectedAdvanceId || undefined,
+            advanceTransactionId: effectiveSelectedAdvanceId,
           });
         } else {
           payload = buildBillAgainstAdvancePayload({
@@ -359,7 +385,7 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
             invoiceNumber,
             referenceId: receiptReference,
             description: description.trim(),
-            advanceTransactionId: selectedAdvanceId || undefined,
+            advanceTransactionId: effectiveSelectedAdvanceId,
           });
         }
       } else {
@@ -663,26 +689,41 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                   </div>
                 )}
 
-                {entryMode === 'settle_advance' && openAdvancesForSelectedStaff.length > 0 && (
-                  <div>
-                    <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
-                      Apply Against Advance
-                    </label>
-                    <select
-                      value={selectedAdvanceId}
-                      onChange={(e) => setSelectedAdvanceId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:border-emerald-500"
-                    >
-                      <option value="">Auto-Apply FIFO (Oldest Open Advance)</option>
-                      {openAdvancesForSelectedStaff.map((adv) => (
-                        <option key={adv.tx.id} value={adv.tx.id}>
-                          {adv.tx.date} — Given AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
-                          {adv.remainingBalance.toFixed(2)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                {entryMode === 'settle_advance' && (
+                  openAdvancesForSelectedStaff.length > 0 ? (
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                        Original Staff Expense Advance ID *
+                      </label>
+                      <select
+                        required
+                        value={effectiveSelectedAdvanceId}
+                        onChange={(e) => setSelectedAdvanceId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:border-emerald-500"
+                      >
+                        {openAdvancesForSelectedStaff.map((adv) => (
+                          <option key={adv.id} value={adv.id}>
+                            [{adv.id}] {adv.tx.date} — Issued AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
+                            {adv.remainingBalance.toFixed(2)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px] text-amber-900 font-medium">
+                      No open Staff Expense Advance ID for <strong>{selectedStaffName}</strong>. Issue an expense advance first via Give Advance.
+                    </div>
+                  )
                 )}
+              </div>
+            )}
+
+            {entryMode === 'give_advance' && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-950">
+                <div className="font-bold">Staff Expense Advance Receivable (Operational Asset)</div>
+                <div className="text-[11px] text-amber-800 mt-0.5">
+                  Exclusively for company purchases &amp; operational bills — never deducted from employee payroll or salary.
+                </div>
               </div>
             )}
 
@@ -977,10 +1018,10 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900">
-                    Staff Expense Advance &amp; Bill Settlement Tracker
+                    Staff Expense Advance Receivable &amp; Bill Settlement Tracker
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Track cash given to staff and bills or unspent cash submitted against it.
+                    Operational Asset Receivable settled strictly against each Advance ID (separate from Payroll/Salary).
                   </p>
                 </div>
               </div>
@@ -1088,16 +1129,36 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                                     </div>
                                     {row.advances.map((adv) => (
                                       <div
-                                        key={adv.tx.id}
-                                        className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 last:border-0"
+                                        key={adv.id}
+                                        className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100 last:border-0"
                                       >
                                         <div className="min-w-0">
-                                          <span className="font-mono text-slate-500 mr-1.5">
-                                            {adv.tx.date}
-                                          </span>
-                                          <span className="text-slate-800 truncate">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                                              ID: {adv.id}
+                                            </span>
+                                            <span
+                                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                                adv.status === 'settled'
+                                                  ? 'bg-emerald-50 text-emerald-700'
+                                                  : adv.status === 'partially_settled'
+                                                    ? 'bg-indigo-50 text-indigo-700'
+                                                    : 'bg-amber-50 text-amber-700'
+                                              }`}
+                                            >
+                                              {adv.status === 'settled'
+                                                ? 'Settled'
+                                                : adv.status === 'partially_settled'
+                                                  ? 'Partial'
+                                                  : 'Open'}
+                                            </span>
+                                            <span className="font-mono text-slate-500">
+                                              {adv.tx.date}
+                                            </span>
+                                          </div>
+                                          <div className="text-slate-800 truncate mt-0.5">
                                             {adv.tx.description}
-                                          </span>
+                                          </div>
                                         </div>
                                         <div className="text-right shrink-0 font-mono">
                                           <span className="font-bold text-slate-900">
@@ -1106,6 +1167,28 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                                           <span className="block text-[10px] text-amber-700">
                                             Rem: AED {adv.remainingBalance.toFixed(2)}
                                           </span>
+                                          {adv.remainingBalance > 0.005 && (
+                                            <div className="inline-flex items-center gap-1 mt-1 font-sans">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleQuickActionForStaff(row.staffName, 'submit_bill', adv.id)
+                                                }
+                                                className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold border border-indigo-200"
+                                              >
+                                                + Bill
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleQuickActionForStaff(row.staffName, 'return_cash', adv.id)
+                                                }
+                                                className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold border border-emerald-200"
+                                              >
+                                                Return
+                                              </button>
+                                            </div>
+                                          )}
                                         </div>
                                       </div>
                                     ))}
@@ -1259,14 +1342,16 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                           {isBillVsAdv ? (
                             <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200">
                               Advance Bill: {t.staffName || t.supplierName || 'Staff'}
+                              {t.advanceTransactionId ? ` [${t.advanceTransactionId}]` : ''}
                             </span>
                           ) : isAdvGiven ? (
                             <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-semibold border border-amber-200">
-                              Advance: {t.staffName || t.supplierName || 'Staff'}
+                              Advance Asset: {t.staffName || t.supplierName || 'Staff'} [{t.id}]
                             </span>
                           ) : isAdvReturn ? (
                             <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
                               Cash Returned: {t.staffName || t.supplierName || 'Staff'}
+                              {t.advanceTransactionId ? ` [${t.advanceTransactionId}]` : ''}
                             </span>
                           ) : (
                             <span className="text-slate-600">

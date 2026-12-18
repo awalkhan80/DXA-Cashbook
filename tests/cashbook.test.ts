@@ -16,6 +16,7 @@ import {
   STAFF_EXPENSE_ADVANCE_CATEGORY,
   getExpenseSubCategoryOptions,
   getMergedCategoryOptions,
+  isExpenseAdvanceCategory,
   isSalaryOrAdvanceCategory,
   mergeChartOfAccounts,
 } from '../src/data/defaultAccounts';
@@ -23,6 +24,7 @@ import {
   buildAdvanceReturnPayload,
   buildBillAgainstAdvancePayload,
   buildGiveAdvancePayload,
+  buildStaffExpenseAdvanceRecord,
   computeStaffAdvanceLedger,
 } from '../src/utils/staffExpenseAdvances';
 import {
@@ -883,14 +885,24 @@ test('findDuplicateCounterSaleRecord blocks same-date double entry per counter w
   assert.equal(findDuplicateCounterSaleRecord(recs, '2026-12-17', 'juice', 'cs_sm_1')?.id, 'cs_ju_0');
 });
 
-test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent cash double-deduction', () => {
+test('Staff Expense Advance is an Operational Asset Receivable strictly separated from Salary Advance and settled by Advance ID', () => {
+  // Rule 1 & Accounting Classification: Operational Advance is an asset account, never mixed with Payroll Salary Advance
+  const advAccount = BASE_CHART_OF_ACCOUNTS.find((a) => a.name === STAFF_EXPENSE_ADVANCE_CATEGORY);
+  assert.ok(advAccount);
+  assert.equal(advAccount.type, 'asset');
+  assert.equal(STAFF_EXPENSE_ADVANCE_CATEGORY, 'Staff Expense Advance Receivable');
+  assert.equal(isExpenseAdvanceCategory(STAFF_EXPENSE_ADVANCE_CATEGORY), true);
+  assert.equal(isSalaryOrAdvanceCategory(STAFF_EXPENSE_ADVANCE_CATEGORY), false);
+  assert.equal(isSalaryOrAdvanceCategory('Staff Advance'), true);
+  assert.equal(isExpenseAdvanceCategory('Staff Advance'), false);
+
   const fuelSubs = getExpenseSubCategoryOptions('Buggy Fuel & Petrol', ['Desert Tour Petrol']);
   assert.ok(fuelSubs.includes('Quad / Buggy Petrol'));
   assert.ok(fuelSubs.includes('Desert Tour Petrol'));
 
   const advSubs = getExpenseSubCategoryOptions(STAFF_EXPENSE_ADVANCE_CATEGORY);
   assert.ok(advSubs.includes('Advance Given to Staff'));
-  assert.ok(advSubs.includes('Bills Submitted Against Advance'));
+  assert.ok(advSubs.includes('Unspent Advance Returned'));
 
   const makePosted = (
     id: string,
@@ -902,6 +914,30 @@ test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent
     status: 'posted',
     journalEntries: [{ debitAccount: payload.targetAccount, creditAccount: payload.sourceAccount, amount: payload.amount }],
   });
+
+  // Rule 6 & 7: Mandatory settlement against original Staff Expense Advance ID
+  assert.throws(
+    () =>
+      buildBillAgainstAdvancePayload({
+        date: '2026-12-19',
+        amount: 50,
+        staffName: 'Noman Khan',
+        category: 'Buggy Fuel & Petrol',
+        advanceTransactionId: '',
+      }),
+    /Advance ID/i
+  );
+  assert.throws(
+    () =>
+      buildAdvanceReturnPayload({
+        date: '2026-12-20',
+        register: 'ticket_counter',
+        amount: 50,
+        staffName: 'Noman Khan',
+        advanceTransactionId: '',
+      }),
+    /Advance ID/i
+  );
 
   // 1. Opening Ticket Counter Cash = 1000
   const opening: Transaction = {
@@ -915,7 +951,7 @@ test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent
     status: 'posted',
   };
 
-  // 2. Give AED 500 advance to Noman Khan from Ticket Counter Cash
+  // 2. Give AED 500 operational advance to Noman Khan from Ticket Counter Cash -> Asset Receivable, 0 Business Expense
   const advTx = makePosted(
     'adv_1',
     buildGiveAdvancePayload({
@@ -925,8 +961,16 @@ test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent
       staffName: 'Noman Khan',
     })
   );
+  assert.equal(advTx.advanceAction, 'advance_given');
+  assert.equal(advTx.category, 'Staff Expense Advance Receivable');
+  assert.equal(isPayrollTransaction(advTx), false);
 
-  // 3. Noman submits two bills (AED 180 Fuel + AED 120 Café) against his AED 500 advance
+  const afterAdvanceBal = calculateBalances([opening, advTx]);
+  assert.equal(afterAdvanceBal.ticketCounterCash, 500);
+  assert.equal(afterAdvanceBal.staffExpenseAdvanceReceivable, 500);
+  assert.equal(afterAdvanceBal.totalExpenses, 0);
+
+  // 3. Noman submits two bills (AED 180 Fuel + AED 120 Café) settled specifically against adv_1 -> Business Expenses = 300
   const bill1 = makePosted(
     'bill_1',
     buildBillAgainstAdvancePayload({
@@ -940,6 +984,7 @@ test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent
       advanceTransactionId: 'adv_1',
     })
   );
+  assert.equal(isPayrollTransaction(bill1), false);
 
   const bill2 = makePosted(
     'bill_2',
@@ -954,12 +999,14 @@ test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent
       advanceTransactionId: 'adv_1',
     })
   );
+  assert.equal(isPayrollTransaction(bill2), false);
 
   const beforeReturnBal = calculateBalances([opening, advTx, bill1, bill2]);
-  // Ticket Counter Cash MUST remain 500 (1000 - 500), NOT 200!
+  // Cash remains 500 (no double-deduction), Asset Receivable drops to 200, Actual Business Expenses = 300
   assert.equal(beforeReturnBal.ticketCounterCash, 500);
   assert.equal(beforeReturnBal.ownerCapitalPaidTotal, 0);
-  assert.equal(beforeReturnBal.totalExpenses, 500);
+  assert.equal(beforeReturnBal.staffExpenseAdvanceReceivable, 200);
+  assert.equal(beforeReturnBal.totalExpenses, 300);
 
   const ledgerMid = computeStaffAdvanceLedger([opening, advTx, bill1, bill2]);
   assert.equal(ledgerMid.staffSummaries.length, 1);
@@ -967,8 +1014,10 @@ test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent
   assert.equal(ledgerMid.staffSummaries[0].advanceGiven, 500);
   assert.equal(ledgerMid.staffSummaries[0].billsSubmitted, 300);
   assert.equal(ledgerMid.staffSummaries[0].remainingBalance, 200);
+  assert.equal(ledgerMid.allAdvanceRecords[0].id, 'adv_1');
+  assert.equal(ledgerMid.allAdvanceRecords[0].status, 'partially_settled');
 
-  // 4. Noman returns remaining AED 200 cash to Ticket Counter
+  // 4. Noman returns remaining AED 200 unspent cash against adv_1 -> Cash = 700, Asset Receivable = 0
   const retTx = makePosted(
     'ret_1',
     buildAdvanceReturnPayload({
@@ -979,17 +1028,56 @@ test('Expense Sub-Categories and Staff Expense Advance + Bill Settlement prevent
       advanceTransactionId: 'adv_1',
     })
   );
+  assert.equal(isPayrollTransaction(retTx), false);
 
   const afterReturnBal = calculateBalances([opening, advTx, bill1, bill2, retTx]);
-  // Ticket Counter Cash = 1000 - 500 + 200 = 700 (exact net expense of 300)
   assert.equal(afterReturnBal.ticketCounterCash, 700);
+  assert.equal(afterReturnBal.staffExpenseAdvanceReceivable, 0);
+  assert.equal(afterReturnBal.totalExpenses, 300);
 
   const ledgerFinal = computeStaffAdvanceLedger([opening, advTx, bill1, bill2, retTx]);
   assert.equal(ledgerFinal.staffSummaries[0].cashReturned, 200);
   assert.equal(ledgerFinal.staffSummaries[0].remainingBalance, 0);
+  assert.equal(ledgerFinal.allAdvanceRecords[0].status, 'settled');
   assert.equal(ledgerFinal.totals.totalRemainingWithStaff, 0);
   assert.equal(ledgerFinal.totals.activeHoldersCount, 0);
+
+  const dbRecord = buildStaffExpenseAdvanceRecord(advTx, [opening, advTx, bill1, bill2, retTx]);
+  assert.equal(dbRecord.id, 'adv_1');
+  assert.equal(dbRecord.settledBillsAmount, 300);
+  assert.equal(dbRecord.returnedCashAmount, 200);
+  assert.equal(dbRecord.remainingBalance, 0);
+  assert.equal(dbRecord.status, 'settled');
+
+  // 5. Rules 2-5 & 8: Separate Payroll Salary Advance must stay strictly isolated from operational advance ledger
+  const salaryAdvanceTx: Transaction = {
+    id: 'sal_adv_1',
+    timestamp: '2026-12-20T12:00:00Z',
+    date: '2026-12-20',
+    register: 'ticket_counter',
+    type: 'expense',
+    sourceAccount: 'Ticket Counter Cash',
+    targetAccount: 'Staff Advance',
+    amount: 400,
+    description: 'Salary Advance to Noman Khan',
+    category: 'Staff Advance',
+    subCategory: 'Salary Deduction Advance',
+    staffName: 'Noman Khan',
+    vatStatus: 'no_vat',
+    vatPercentage: 0,
+    vatAmount: 0,
+    totalPaid: 400,
+    status: 'posted',
+    journalEntries: [{ debitAccount: 'Staff Advance', creditAccount: 'Ticket Counter Cash', amount: 400 }],
+    createdBy: 'Manager',
+  };
+  assert.equal(isPayrollTransaction(salaryAdvanceTx), true);
+  const isolatedLedger = computeStaffAdvanceLedger([opening, advTx, bill1, bill2, retTx, salaryAdvanceTx]);
+  assert.equal(isolatedLedger.staffSummaries.length, 1);
+  assert.equal(isolatedLedger.staffSummaries[0].advanceGiven, 500);
+  assert.equal(isolatedLedger.staffSummaries[0].remainingBalance, 0);
 });
+
 
 
 

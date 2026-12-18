@@ -449,6 +449,118 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StaffExpenseAdvance": {
+      "title": "StaffExpenseAdvance",
+      "description": "Dedicated operational Staff Expense Advance Receivable record tracking issued amount, bills settled against this ID, unspent cash returned, and remaining balance — strictly isolated from Payroll/Salary.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Advance identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Advance issue date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "staffName": {
+          "type": "string",
+          "description": "Employee receiving operational expense advance.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "register": {
+          "type": "string",
+          "description": "Cash register or source from which operational advance was issued.",
+          "enum": ["ticket_counter", "supermarket", "general", "bank_payment"]
+        },
+        "sourceAccount": {
+          "type": "string",
+          "description": "Cash/bank account debited/credited for this advance.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number",
+          "description": "Original Staff Expense Advance amount issued in AED."
+        },
+        "settledBillsAmount": {
+          "type": "number",
+          "description": "Sum of business expense bills settled against this Advance ID in AED."
+        },
+        "returnedCashAmount": {
+          "type": "number",
+          "description": "Sum of unspent cash returned against this Advance ID in AED."
+        },
+        "remainingBalance": {
+          "type": "number",
+          "description": "Outstanding Staff Advance Receivable balance in AED."
+        },
+        "status": {
+          "type": "string",
+          "description": "Settlement status of this advance.",
+          "enum": ["open", "partially_settled", "settled"]
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Operational expense purpose description.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "linkedTransactionId": {
+          "type": "string",
+          "description": "Linked transaction ID in cashbook ledger.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Operator name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "date",
+        "staffName",
+        "register",
+        "sourceAccount",
+        "amount",
+        "settledBillsAmount",
+        "returnedCashAmount",
+        "remainingBalance",
+        "status",
+        "purpose",
+        "linkedTransactionId",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -481,6 +593,12 @@
         "$ref": "#/entities/CounterSaleRecord"
       },
       "description": "Daily Counter Sales reports and commission/petty cash logs owned by the user."
+    },
+    "/users/{userId}/staffExpenseAdvances/{advanceId}": {
+      "schema": {
+        "$ref": "#/entities/StaffExpenseAdvance"
+      },
+      "description": "Dedicated operational Staff Expense Advance Receivable records owned by the user, separate from Payroll/Salary."
     }
   }
 }

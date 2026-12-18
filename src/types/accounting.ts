@@ -152,3 +152,20 @@ export interface CounterSaleRecord {
   cashHandoverTotal: number;
   notes: string;
 }
+
+export interface StaffExpenseAdvanceRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  staffName: string;
+  register: 'ticket_counter' | 'supermarket' | 'general' | 'bank_payment';
+  sourceAccount: string;
+  amount: number;
+  settledBillsAmount: number;
+  returnedCashAmount: number;
+  remainingBalance: number;
+  status: 'open' | 'partially_settled' | 'settled';
+  purpose: string;
+  linkedTransactionId: string;
+  createdBy: string;
+}
+

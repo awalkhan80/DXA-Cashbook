@@ -1,26 +1,9 @@
 import { Transaction, JournalEntryLine } from '../types/accounting';
+import { DEFAULT_ACCOUNTS, isExpenseAdvanceCategory } from '../data/defaultAccounts';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
-export const DEFAULT_ACCOUNTS = [
-  { id: 'acc_ticket_cash', name: 'Ticket Counter Cash', type: 'asset' as const, register: 'ticket_counter' },
-  { id: 'acc_super_cash', name: 'Supermarket Cash', type: 'asset' as const, register: 'supermarket' },
-  { id: 'acc_bank', name: 'Bank Account', type: 'asset' as const },
-  { id: 'acc_cafe_coll', name: 'Café Cash Collections', type: 'revenue' as const, register: 'supermarket' },
-  { id: 'acc_photo_coll', name: 'Photo Studio Collections', type: 'revenue' as const, register: 'supermarket' },
-  { id: 'acc_popcorn_coll', name: 'Popcorn Collections', type: 'revenue' as const, register: 'supermarket' },
-  { id: 'acc_ice_coll', name: 'Ice Cream Collections', type: 'revenue' as const, register: 'supermarket' },
-  { id: 'acc_juice_coll', name: 'Juice Collections', type: 'revenue' as const, register: 'supermarket' },
-  { id: 'acc_neck_coll', name: 'Necklace Collections', type: 'revenue' as const, register: 'supermarket' },
-  { id: 'acc_inter_reg', name: 'Inter-Register Transfer Account', type: 'asset' as const },
-  { id: 'acc_equity', name: 'Opening Balance Equity', type: 'equity' as const },
-  { id: 'acc_shortage', name: 'Cash Shortage Adjustment', type: 'expense' as const },
-  { id: 'acc_surplus', name: 'Cash Surplus Adjustment', type: 'revenue' as const },
-  { id: 'acc_exp_general', name: 'General & Grocery Expenses', type: 'expense' as const },
-  { id: 'acc_exp_sugar', name: 'Sugar & Supplies Expense', type: 'expense' as const },
-  { id: 'acc_exp_water', name: 'Utilities & Water Expense', type: 'expense' as const },
-  { id: 'acc_exp_cafe', name: 'Café Operating Expense', type: 'expense' as const },
-];
+export { DEFAULT_ACCOUNTS };
 
 /**
  * Validates that total debits equal total credits for any journal entry.
@@ -93,38 +76,62 @@ export function calculateBalances(transactions: Transaction[]) {
   let totalTransfers = 0;
   let bankPaymentsTotal = 0;
   let ownerCapitalPaidTotal = 0;
+  let staffExpenseAdvanceReceivable = 0;
 
   const activeTransactions = Array.isArray(transactions) ? transactions.filter(t => t && t.status === 'posted') : [];
 
   for (const t of activeTransactions) {
     const amt = Number(t.amount) || 0;
-    const isAdvanceBillSettlement =
-      t.advanceAction === 'bill_against_advance' ||
-      String(t.sourceAccount || '').trim().toLowerCase() === 'staff expense advance';
+    const subLower = String(t.subCategory || '').trim().toLowerCase();
+    const isAdvBill =
+      t.type === 'expense' &&
+      (t.advanceAction === 'bill_against_advance' ||
+        isExpenseAdvanceCategory(t.sourceAccount) ||
+        subLower === 'bills submitted against advance');
+    const isAdvReturn =
+      t.advanceAction === 'advance_returned' ||
+      (t.type === 'receipt' && isExpenseAdvanceCategory(t.category)) ||
+      subLower === 'unspent advance returned';
+    const isAdvGiven =
+      t.type === 'expense' &&
+      !isAdvBill &&
+      !isAdvReturn &&
+      (t.advanceAction === 'advance_given' ||
+        isExpenseAdvanceCategory(t.category) ||
+        subLower === 'advance given to staff' ||
+        subLower === 'excess spent reimbursement');
 
     if (t.register === 'ticket_counter') {
       if (t.type === 'opening_balance' || t.type === 'bank_withdrawal' || t.type === 'receipt' || t.type === 'counter_collection' || t.type === 'surplus') {
         ticketCounterCash += amt;
-      } else if (t.type === 'expense' || t.type === 'transfer' || t.type === 'shortage') {
+      } else if ((t.type === 'expense' && !isAdvBill) || t.type === 'transfer' || t.type === 'shortage') {
         ticketCounterCash -= amt;
       }
     } else if (t.register === 'supermarket') {
       if (t.type === 'opening_balance' || t.type === 'bank_withdrawal' || t.type === 'receipt' || t.type === 'counter_collection' || t.type === 'surplus' || t.type === 'transfer') {
         supermarketCash += amt;
-      } else if (t.type === 'expense' || t.type === 'shortage') {
+      } else if ((t.type === 'expense' && !isAdvBill) || t.type === 'shortage') {
         supermarketCash -= amt;
       }
     } else if (t.register === 'bank_payment') {
-      if (t.type === 'expense') {
+      if (t.type === 'expense' && !isAdvBill) {
         bankPaymentsTotal += amt;
       }
     } else if (t.register === 'general') {
-      if (t.type === 'expense' && !isAdvanceBillSettlement) {
+      if (t.type === 'expense' && !isAdvBill) {
         ownerCapitalPaidTotal += amt;
       }
     }
 
-    if (t.type === 'expense' && t.register !== 'bank_payment' && !isAdvanceBillSettlement) {
+    if (isAdvGiven) {
+      staffExpenseAdvanceReceivable += amt;
+    } else if (isAdvBill || isAdvReturn) {
+      staffExpenseAdvanceReceivable -= amt;
+    }
+
+    // Operational Staff Expense Advance issuances are Asset Receivables, NOT Expenses.
+    // Actual submitted bills against advances ARE Business Expenses.
+    if (t.type === 'expense' && t.register !== 'bank_payment' && !isAdvGiven) {
       totalExpenses += amt;
     }
     if (t.type === 'counter_collection') {
@@ -143,7 +150,8 @@ export function calculateBalances(transactions: Transaction[]) {
     totalCounterCollections: Number(totalCounterCollections) || 0,
     totalTransfers: Number(totalTransfers) || 0,
     bankPaymentsTotal: Number(bankPaymentsTotal) || 0,
-    ownerCapitalPaidTotal: Number(ownerCapitalPaidTotal) || 0
+    ownerCapitalPaidTotal: Number(ownerCapitalPaidTotal) || 0,
+    staffExpenseAdvanceReceivable: Math.round((Number(staffExpenseAdvanceReceivable) || 0) * 100) / 100,
   };
 }
 
@@ -196,7 +204,7 @@ export function filterAndSummarizeCashFlow(
   const scoped = active.filter((t) => {
     const isAdvanceBillSettlement =
       t.advanceAction === 'bill_against_advance' ||
-      String(t.sourceAccount || '').trim().toLowerCase() === 'staff expense advance';
+      isExpenseAdvanceCategory(t.sourceAccount);
     if (isAdvanceBillSettlement) return false;
     if (register !== 'all' && t.register !== register) return false;
     if (startDate && t.date < startDate) return false;
@@ -497,7 +505,7 @@ function splitTransactionsForReport(txs: Transaction[]): {
         t &&
         t.status === 'posted' &&
         t.advanceAction !== 'bill_against_advance' &&
-        String(t.sourceAccount || '').trim().toLowerCase() !== 'staff expense advance'
+        !isExpenseAdvanceCategory(t.sourceAccount)
     )
     .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
 

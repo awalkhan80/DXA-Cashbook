@@ -425,7 +425,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
               Staff Salary &amp; Advance Payroll
             </h2>
             <p className="text-xs text-slate-500">
-              Simple payroll for all {activeStaff.length} staff — pay from Ticket Counter, Supermarket, Bank Account, or Capital From Owner.
+              Simple payroll for all {activeStaff.length} staff — Salary &amp; Salary Advances only (kept separate from operational Staff Expense Advances).
             </p>
           </div>
         </div>

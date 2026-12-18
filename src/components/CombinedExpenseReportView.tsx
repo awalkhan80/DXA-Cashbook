@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Transaction } from '../types/accounting';
-import { ReceiptText, Calendar, Download, Tag, Layers } from 'lucide-react';
+import { StaffExpenseAdvanceRecord, Transaction } from '../types/accounting';
+import { ReceiptText, Calendar, Download, Tag, Layers, Coins } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
   computeStaffAdvanceLedger,
@@ -10,10 +10,12 @@ import {
 
 interface CombinedExpenseReportViewProps {
   transactions: Transaction[];
+  staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
 }
 
 export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps> = ({
   transactions,
+  staffExpenseAdvances = [],
 }) => {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -21,8 +23,13 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
   const [selectedSubCategory, setSelectedSubCategory] = useState('all');
   const [selectedRegister, setSelectedRegister] = useState('all');
 
+  // Business Expenses ONLY (Direct expenses + Actual bills submitted against operational advances).
+  // Operational Staff Expense Advance issuances are Asset Receivables, NOT Expenses.
   const expenseTransactions = useMemo(
-    () => transactions.filter((t) => t.type === 'expense' && t.status === 'posted'),
+    () =>
+      transactions.filter(
+        (t) => t.type === 'expense' && t.status === 'posted' && !isAdvanceGivenTx(t)
+      ),
     [transactions]
   );
 
@@ -81,10 +88,16 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
 
   const advanceGivenTotal = useMemo(
     () =>
-      filteredExpenses
-        .filter((t) => isAdvanceGivenTx(t))
+      transactions
+        .filter((t) => {
+          if (t.status !== 'posted' || !isAdvanceGivenTx(t)) return false;
+          if (selectedRegister !== 'all' && t.register !== selectedRegister) return false;
+          if (startDate && t.date < startDate) return false;
+          if (endDate && t.date > endDate) return false;
+          return true;
+        })
         .reduce((acc, t) => acc + t.totalPaid, 0),
-    [filteredExpenses]
+    [transactions, selectedRegister, startDate, endDate]
   );
 
   const settledBillsTotal = useMemo(
@@ -96,8 +109,8 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
   );
 
   const advanceLedger = useMemo(
-    () => computeStaffAdvanceLedger(transactions),
-    [transactions]
+    () => computeStaffAdvanceLedger(transactions, [], staffExpenseAdvances),
+    [transactions, staffExpenseAdvances]
   );
 
   // Total operational expenses = direct expenses + settled bills against advances
@@ -174,16 +187,14 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
             ? 'Bank Payment'
             : t.register === 'general'
               ? isBillAgainstAdvanceTx(t)
-                ? 'Staff Advance Settlement'
+                ? 'Settled vs Advance ID'
                 : 'General / Owner'
               : 'Supermarket',
       Category: t.category,
       'Sub-Category': t.subCategory || 'General',
-      'Advance Status': isBillAgainstAdvanceTx(t)
-        ? `Bill vs Advance (${t.staffName || 'Staff'})`
-        : isAdvanceGivenTx(t)
-          ? `Advance Given (${t.staffName || t.supplierName || 'Staff'})`
-          : 'Direct Expense',
+      'Advance ID Ref': isBillAgainstAdvanceTx(t)
+        ? t.advanceTransactionId || 'Unlinked'
+        : 'Direct Expense',
       Description: t.description,
       Supplier: t.supplierName || 'N/A',
       'Invoice #': t.invoiceNumber || 'N/A',
@@ -205,18 +216,21 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
       'Sub-Category Summary'
     );
 
-    if (advanceLedger.staffSummaries.length > 0) {
-      const advRows = advanceLedger.staffSummaries.map((a) => ({
+    if (advanceLedger.allAdvanceRecords.length > 0) {
+      const advRows = advanceLedger.allAdvanceRecords.map((a) => ({
+        'Advance ID': a.id,
+        Date: a.tx.date,
         'Staff Name': a.staffName,
-        'Advance Given (AED)': a.advanceGiven,
-        'Bills Submitted (AED)': a.billsSubmitted,
-        'Cash Returned (AED)': a.cashReturned,
-        'Open Balance With Staff (AED)': a.remainingBalance,
+        'Advance Asset Issued (AED)': a.advanceAmount,
+        'Actual Bills Settled (AED)': a.settledBills,
+        'Unspent Cash Returned (AED)': a.cashReturned,
+        'Open Receivable Balance (AED)': a.remainingBalance,
+        Status: a.status,
       }));
       XLSX.utils.book_append_sheet(
         wb,
         XLSX.utils.json_to_sheet(advRows),
-        'Staff Advances'
+        'Staff Expense Advances'
       );
     }
 
@@ -339,7 +353,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
           <span className="text-xs font-medium text-slate-500">
-            Actual Operational Expenses (Direct + Bills)
+            Actual Business Expenses (Direct + Bills)
           </span>
           <div className="text-2xl font-bold text-rose-600 mt-2">
             AED{' '}
@@ -355,7 +369,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
 
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
           <span className="text-xs font-medium text-slate-500">
-            Staff Advances Issued (Filtered)
+            Staff Advance Assets Issued (Filtered)
           </span>
           <div className="text-2xl font-bold text-amber-600 mt-2">
             AED{' '}
@@ -364,13 +378,13 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
             })}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            Cash disbursed to staff for expense purchases
+            Operational receivable (excluded from Expense totals)
           </div>
         </div>
 
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
           <span className="text-xs font-medium text-slate-500">
-            Open Unsettled Staff Advance Balance
+            Open Staff Advance Receivable
           </span>
           <div className="text-2xl font-bold text-indigo-600 mt-2">
             AED{' '}
@@ -379,17 +393,17 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
             })}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {advanceLedger.totals.activeHoldersCount} staff member(s) holding pending balance
+            {advanceLedger.totals.activeHoldersCount} staff member(s) holding unsettled operational cash
           </div>
         </div>
 
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
-          <span className="text-xs font-medium text-slate-500">Filtered Entries</span>
+          <span className="text-xs font-medium text-slate-500">Business Expense Entries</span>
           <div className="text-2xl font-bold text-slate-900 mt-2">
             {filteredExpenses.length} Entries
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            Gross Entry Sum: AED{' '}
+            Total Business Expense: AED{' '}
             {totalFilteredRaw.toLocaleString(undefined, { minimumFractionDigits: 2 })}
           </div>
         </div>
@@ -541,6 +555,88 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
               </tbody>
             </table>
           </div>
+        </div>
+      </div>
+
+      {/* Dedicated Staff Expense Advance Receivable Report (Separate from Payroll & Business Expenses) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 flex items-center">
+              <Coins className="w-4 h-4 mr-2 text-amber-600" /> Staff Expense Advance Receivable Ledger
+            </h3>
+            <p className="text-xs text-slate-500">
+              Separate operational receivable ledger settled strictly against each Advance ID (excluded from Payroll Salary Deductions).
+            </p>
+          </div>
+          <span className="text-xs font-semibold text-amber-700">
+            {advanceLedger.openAdvanceRecords.length} Open Advance ID(s)
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs sm:text-sm">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-100 text-slate-400 font-semibold text-[11px] uppercase">
+                <th className="py-3 px-4">Advance ID</th>
+                <th className="py-3 px-4">Date</th>
+                <th className="py-3 px-4">Staff Member</th>
+                <th className="py-3 px-4 text-right">Issued (Asset)</th>
+                <th className="py-3 px-4 text-right">Bills Settled</th>
+                <th className="py-3 px-4 text-right">Cash Returned</th>
+                <th className="py-3 px-4 text-right">Receivable Bal</th>
+                <th className="py-3 px-4 text-center">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {advanceLedger.allAdvanceRecords.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-slate-400 text-xs">
+                    No operational Staff Expense Advances recorded yet.
+                  </td>
+                </tr>
+              ) : (
+                advanceLedger.allAdvanceRecords.map((adv) => (
+                  <tr key={adv.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-mono text-xs font-bold text-slate-700">
+                      {adv.id}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs text-slate-600">{adv.tx.date}</td>
+                    <td className="py-3 px-4 font-semibold text-slate-900">{adv.staffName}</td>
+                    <td className="py-3 px-4 text-right font-mono text-slate-800">
+                      AED {adv.advanceAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-indigo-700">
+                      AED {adv.settledBills.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-emerald-700">
+                      AED {adv.cashReturned.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-bold text-amber-700">
+                      AED {adv.remainingBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </td>
+                    <td className="py-3 px-4 text-center">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                          adv.status === 'settled'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : adv.status === 'partially_settled'
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        {adv.status === 'settled'
+                          ? 'Settled'
+                          : adv.status === 'partially_settled'
+                            ? 'Partial'
+                            : 'Open'}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

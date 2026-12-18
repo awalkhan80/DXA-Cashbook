@@ -366,6 +366,64 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStaffExpenseAdvance(data, userId, advanceId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'date',
+          'staffName',
+          'register',
+          'sourceAccount',
+          'amount',
+          'settledBillsAmount',
+          'returnedCashAmount',
+          'remainingBalance',
+          'status',
+          'purpose',
+          'linkedTransactionId',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'date',
+          'staffName',
+          'register',
+          'sourceAccount',
+          'amount',
+          'settledBillsAmount',
+          'returnedCashAmount',
+          'remainingBalance',
+          'status',
+          'purpose',
+          'linkedTransactionId',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == advanceId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidDateStr(data.date)
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120
+        && data.register in ['ticket_counter', 'supermarket', 'general', 'bank_payment']
+        && data.sourceAccount is string && data.sourceAccount.size() >= 1 && data.sourceAccount.size() <= 120
+        && data.amount is number && data.amount >= 0 && data.amount <= 100000000
+        && data.settledBillsAmount is number && data.settledBillsAmount >= 0 && data.settledBillsAmount <= 100000000
+        && data.returnedCashAmount is number && data.returnedCashAmount >= 0 && data.returnedCashAmount <= 100000000
+        && data.remainingBalance is number && data.remainingBalance >= -100000000 && data.remainingBalance <= 100000000
+        && data.status in ['open', 'partially_settled', 'settled']
+        && data.purpose is string && data.purpose.size() >= 1 && data.purpose.size() <= 300
+        && data.linkedTransactionId is string && data.linkedTransactionId.size() >= 1 && data.linkedTransactionId.size() <= 128
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function hasActiveParentAccount(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
         && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
@@ -645,6 +703,62 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(userId)
           && isValidId(recordId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && hasActiveParentAccount(userId);
+      }
+
+      // --- Subcollection: /users/{userId}/staffExpenseAdvances/{advanceId} ---
+      match /staffExpenseAdvances/{advanceId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(advanceId)
+          && isOwner(userId)
+          && (resource == null || existing().ownerId == request.auth.uid)
+          && hasActiveParentAccount(userId);
+
+        allow list: if isSignedIn()
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(advanceId)
+          && isValidStaffExpenseAdvance(incoming(), userId, advanceId)
+          && isOwner(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasActiveParentAccount(userId);
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(advanceId)
+          && isValidStaffExpenseAdvance(incoming(), userId, advanceId)
+          && isOwner(userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdBy == existing().createdBy
+          && incoming().linkedTransactionId == existing().linkedTransactionId
+          && incoming().updatedAt == request.time
+          && hasActiveParentAccount(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date',
+            'staffName',
+            'register',
+            'sourceAccount',
+            'amount',
+            'settledBillsAmount',
+            'returnedCashAmount',
+            'remainingBalance',
+            'status',
+            'purpose',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(advanceId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid
           && hasActiveParentAccount(userId);

@@ -1,7 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertCircle, CheckCircle2, CloudUpload, Loader2, RefreshCw } from 'lucide-react';
 import { auth, onAuthStateChanged } from './firebase';
-import { Account, CounterSaleRecord, StaffMember, Transaction } from './types/accounting';
+import {
+  Account,
+  CounterSaleRecord,
+  StaffExpenseAdvanceRecord,
+  StaffMember,
+  Transaction,
+} from './types/accounting';
 import { generateJournalEntries, exportToExcel } from './utils/accountingEngine';
 import { Navbar, CloudSaveStatus } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
@@ -59,6 +65,7 @@ import {
   subscribeToUserAccounts,
   subscribeToUserCounterSales,
   subscribeToUserStaff,
+  subscribeToUserStaffExpenseAdvances,
   subscribeToUserTransactions,
   updateTransactionInFirestore,
 } from './services/firestoreLedger';
@@ -149,6 +156,7 @@ export default function App() {
   // Chart of Accounts (default accounts merged with saved/edited Firestore accounts)
   const [savedAccounts, setSavedAccounts] = useState<Account[]>([]);
   const [counterSales, setCounterSales] = useState<CounterSaleRecord[]>([]);
+  const [staffExpenseAdvances, setStaffExpenseAdvances] = useState<StaffExpenseAdvanceRecord[]>([]);
   const chartAccounts = useMemo(
     () => mergeChartOfAccounts(savedAccounts),
     [savedAccounts]
@@ -220,6 +228,7 @@ export default function App() {
         } else {
           setCurrentUser(null);
           setServerTransactions([]);
+          setStaffExpenseAdvances([]);
           setLedgerLoaded(false);
           setSavedFlashText(null);
         }
@@ -243,6 +252,7 @@ export default function App() {
     let unsubscribeStaff: (() => void) | null = null;
     let unsubscribeAccounts: (() => void) | null = null;
     let unsubscribeCounterSales: (() => void) | null = null;
+    let unsubscribeStaffAdvances: (() => void) | null = null;
 
     void (async () => {
       try {
@@ -299,6 +309,17 @@ export default function App() {
             // Gracefully keep local counter sales if rules deploy is pending
           }
         );
+
+        unsubscribeStaffAdvances = subscribeToUserStaffExpenseAdvances(
+          uid,
+          (rows) => {
+            if (cancelled) return;
+            setStaffExpenseAdvances(rows);
+          },
+          () => {
+            // Gracefully derive from ledger transactions if rules deploy is pending
+          }
+        );
       } catch (err) {
         if (cancelled) return;
         if (isConnectivityOrTransientError(err)) {
@@ -324,6 +345,9 @@ export default function App() {
       }
       if (unsubscribeCounterSales) {
         unsubscribeCounterSales();
+      }
+      if (unsubscribeStaffAdvances) {
+        unsubscribeStaffAdvances();
       }
     };
   }, [authReady, uid]);
@@ -1577,6 +1601,7 @@ export default function App() {
             onAddTransaction={handleAddTransaction}
             chartAccounts={chartAccounts}
             staffMembers={staffMembers}
+            staffExpenseAdvances={staffExpenseAdvances}
           />
         )}
 
@@ -1585,7 +1610,10 @@ export default function App() {
         )}
 
         {activeTab === 'combined_expenses' && (
-          <CombinedExpenseReportView transactions={transactions} />
+          <CombinedExpenseReportView
+            transactions={transactions}
+            staffExpenseAdvances={staffExpenseAdvances}
+          />
         )}
 
         {(activeTab === 'reconciliation' || activeTab === 'excel_reconciliation') && (
@@ -1631,6 +1659,7 @@ export default function App() {
         transactions={transactions}
         staffMembers={staffMembers}
         chartAccounts={chartAccounts}
+        staffExpenseAdvances={staffExpenseAdvances}
         onSaveStaffMember={handleSaveStaffMember}
         editingTransaction={editingTransaction}
         initialMode={addModalMode}

@@ -1,5 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Account, StaffMember, Transaction, TransactionType } from '../types/accounting';
+import {
+  Account,
+  StaffExpenseAdvanceRecord,
+  StaffMember,
+  Transaction,
+  TransactionType,
+} from '../types/accounting';
 import { calculateBalances, findDuplicateMatches } from '../utils/accountingEngine';
 import {
   DEFAULT_DESIGNATION_SUGGESTIONS,
@@ -7,11 +13,13 @@ import {
 } from '../data/defaultStaff';
 import {
   BASE_CHART_OF_ACCOUNTS,
+  STAFF_EXPENSE_ADVANCE_CATEGORY,
   getExpenseSubCategoryOptions,
   getMergedCategoryOptions,
   isExpenseAdvanceCategory,
   isSalaryOrAdvanceCategory,
 } from '../data/defaultAccounts';
+import { computeStaffAdvanceLedger } from '../utils/staffExpenseAdvances';
 import {
   CATEGORY_OPTIONS_BY_TYPE,
   EntryRegister,
@@ -41,6 +49,7 @@ interface AddTransactionModalProps {
   transactions: Transaction[];
   staffMembers?: StaffMember[];
   chartAccounts?: Account[];
+  staffExpenseAdvances?: StaffExpenseAdvanceRecord[];
   onSaveStaffMember?: (member: StaffMember) => Promise<void>;
   editingTransaction?: Transaction | null;
   initialMode?: 'single' | 'multi';
@@ -62,6 +71,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   transactions,
   staffMembers = DEFAULT_STAFF_LIST,
   chartAccounts = BASE_CHART_OF_ACCOUNTS,
+  staffExpenseAdvances = [],
   onSaveStaffMember,
   editingTransaction,
   initialMode = 'single',
@@ -82,6 +92,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [subCategory, setSubCategory] = useState('');
   const [customSubCategory, setCustomSubCategory] = useState('');
   const [settledAgainstAdvance, setSettledAgainstAdvance] = useState(false);
+  const [selectedAdvanceId, setSelectedAdvanceId] = useState('');
   const [selectedStaffId, setSelectedStaffId] = useState<string>(activeStaff[0]?.id || 'staff_01');
   const [staffDesignation, setStaffDesignation] = useState<string>(activeStaff[0]?.designation || '');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
@@ -187,9 +198,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       }
       setSettledAgainstAdvance(
         editingTransaction.advanceAction === 'bill_against_advance' ||
-          String(editingTransaction.sourceAccount || '').trim().toLowerCase() ===
-            'staff expense advance'
+          isExpenseAdvanceCategory(editingTransaction.sourceAccount)
       );
+      setSelectedAdvanceId(editingTransaction.advanceTransactionId || '');
     } else {
       // Restore draft if user was interrupted by a refresh or error
       let restored = false;
@@ -206,6 +217,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             subCategory?: string;
             customSubCategory?: string;
             settledAgainstAdvance?: boolean;
+            selectedAdvanceId?: string;
             date?: string;
             clientRequestId?: string;
           };
@@ -219,6 +231,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             setSubCategory(d.subCategory || '');
             setCustomSubCategory(d.customSubCategory || '');
             setSettledAgainstAdvance(Boolean(d.settledAgainstAdvance));
+            setSelectedAdvanceId(d.selectedAdvanceId || '');
             setDate(d.date || new Date().toISOString().split('T')[0]);
             if (d.clientRequestId) clientRequestIdRef.current = d.clientRequestId;
             restored = true;
@@ -237,6 +250,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         setSubCategory('');
         setCustomSubCategory('');
         setSettledAgainstAdvance(false);
+        setSelectedAdvanceId('');
         setDate(new Date().toISOString().split('T')[0]);
       }
       setAllowNegative(false);
@@ -259,6 +273,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           subCategory,
           customSubCategory,
           settledAgainstAdvance,
+          selectedAdvanceId,
           date,
           clientRequestId: clientRequestIdRef.current,
         })
@@ -278,6 +293,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     subCategory,
     customSubCategory,
     settledAgainstAdvance,
+    selectedAdvanceId,
     date,
   ]);
 
@@ -311,8 +327,6 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     setAllowDuplicate(false);
   }, [date, register, numAmountPreview, resolvedCategoryPreview, description]);
 
-  if (!isOpen) return null;
-
   const availableCategories = getMergedCategoryOptions(type, chartAccounts);
   const resolvedCategory =
     category === CUSTOM_CATEGORY_VALUE
@@ -332,6 +346,34 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     (type === 'expense' && settledAgainstAdvance);
   const selectedStaff =
     activeStaff.find((s) => s.id === selectedStaffId) || activeStaff[0] || null;
+  const advanceLedger = useMemo(
+    () => computeStaffAdvanceLedger(transactions, activeStaff, staffExpenseAdvances),
+    [transactions, activeStaff, staffExpenseAdvances]
+  );
+  const staffOpenAdvances = useMemo(() => {
+    if (!selectedStaff) return [];
+    return advanceLedger.openAdvanceRecords.filter(
+      (adv) => adv.staffName.trim().toLowerCase() === selectedStaff.name.trim().toLowerCase()
+    );
+  }, [advanceLedger.openAdvanceRecords, selectedStaff]);
+  const requiresAdvanceId =
+    (type === 'expense' && settledAgainstAdvance) ||
+    (type === 'expense' &&
+      isStaffExpAdvCat &&
+      resolvedSubCategory.trim().toLowerCase() === 'bills submitted against advance') ||
+    (type === 'receipt' && isStaffExpAdvCat);
+  const effectiveAdvanceId = useMemo(() => {
+    if (!requiresAdvanceId) return '';
+    if (selectedAdvanceId && staffOpenAdvances.some((a) => a.id === selectedAdvanceId)) {
+      return selectedAdvanceId;
+    }
+    if (editingTransaction?.advanceTransactionId && selectedAdvanceId === editingTransaction.advanceTransactionId) {
+      return editingTransaction.advanceTransactionId;
+    }
+    return staffOpenAdvances[0]?.id || '';
+  }, [requiresAdvanceId, selectedAdvanceId, staffOpenAdvances, editingTransaction]);
+
+  if (!isOpen) return null;
 
   const handleTypeChange = (newType: TransactionType) => {
     setType(newType);
@@ -483,6 +525,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
+    if (requiresAdvanceId && !effectiveAdvanceId) {
+      setValidationError(
+        `Original Staff Expense Advance ID is required. No open expense advance ID found for ${selectedStaff?.name || 'selected staff'}.`
+      );
+      return;
+    }
+
     const effectiveRegister =
       type === 'expense' && settledAgainstAdvance ? 'general' : register;
 
@@ -491,7 +540,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       type,
       resolvedCategory,
       type === 'expense' && settledAgainstAdvance
-        ? 'Staff Expense Advance'
+        ? STAFF_EXPENSE_ADVANCE_CATEGORY
         : effectiveRegister === 'general'
           ? 'Capital From Owner'
           : editingTransaction?.sourceAccount
@@ -522,12 +571,17 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                 : selectedStaff.name.slice(0, 120),
             referenceId:
               cleanDesignation ||
-              (settledAgainstAdvance ? `Advance Bill (${selectedStaff.name})` : undefined),
+              (settledAgainstAdvance ? `Advance Bill (${effectiveAdvanceId})` : undefined),
           }
         : {};
     const subAndAdvMeta = {
       subCategory: cleanSub || undefined,
       advanceAction,
+      advanceTransactionId:
+        (advanceAction === 'bill_against_advance' || advanceAction === 'advance_returned') &&
+        effectiveAdvanceId
+          ? effectiveAdvanceId
+          : undefined,
     };
     const autoDescription =
       description.trim() ||
@@ -870,10 +924,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                   />
                   <div>
                     <span className="font-bold text-indigo-900">
-                      Bill Submitted Against Staff Advance (Non-Cash Drawer)
+                      Bill Submitted Against Operational Staff Expense Advance ID
                     </span>
                     <span className="block text-[11px] text-indigo-700 mt-0.5">
-                      Reduces the selected staff member&apos;s pending advance balance without subtracting from cash drawers again.
+                      Settles an actual operational bill against an existing Staff Expense Advance ID without deducting cash drawers or employee salary.
                     </span>
                   </div>
                 </label>
@@ -1016,6 +1070,36 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
                   </datalist>
                 </div>
               </div>
+
+              {requiresAdvanceId && (
+                <div className="pt-1">
+                  <label className="block text-[11px] font-semibold uppercase text-slate-500 mb-1">
+                    Original Staff Expense Advance ID *
+                  </label>
+                  {staffOpenAdvances.length > 0 ? (
+                    <select
+                      required
+                      value={effectiveAdvanceId}
+                      onChange={(e) => {
+                        setSelectedAdvanceId(e.target.value);
+                        setValidationError('');
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs font-medium text-slate-900 focus:outline-none focus:border-emerald-500"
+                    >
+                      {staffOpenAdvances.map((adv) => (
+                        <option key={adv.id} value={adv.id}>
+                          [{adv.id}] {adv.tx.date} — Issued AED {adv.advanceAmount.toFixed(2)} (Remaining AED{' '}
+                          {adv.remainingBalance.toFixed(2)})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px] text-amber-900 font-medium">
+                      No open Staff Expense Advance ID for {selectedStaff?.name}. Issue an operational expense advance first (separate from Payroll Salary Advance).
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

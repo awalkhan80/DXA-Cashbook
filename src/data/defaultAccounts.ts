@@ -1,6 +1,26 @@
 import { Account, TransactionType } from '../types/accounting';
-import { DEFAULT_ACCOUNTS } from '../utils/accountingEngine';
 import { CATEGORY_OPTIONS_BY_TYPE } from '../utils/multiEntryParser';
+
+export const DEFAULT_ACCOUNTS = [
+  { id: 'acc_ticket_cash', name: 'Ticket Counter Cash', type: 'asset' as const, register: 'ticket_counter' },
+  { id: 'acc_super_cash', name: 'Supermarket Cash', type: 'asset' as const, register: 'supermarket' },
+  { id: 'acc_bank', name: 'Bank Account', type: 'asset' as const },
+  { id: 'acc_staff_exp_advance', name: 'Staff Expense Advance Receivable', type: 'asset' as const, register: 'general' },
+  { id: 'acc_cafe_coll', name: 'Café Cash Collections', type: 'revenue' as const, register: 'supermarket' },
+  { id: 'acc_photo_coll', name: 'Photo Studio Collections', type: 'revenue' as const, register: 'supermarket' },
+  { id: 'acc_popcorn_coll', name: 'Popcorn Collections', type: 'revenue' as const, register: 'supermarket' },
+  { id: 'acc_ice_coll', name: 'Ice Cream Collections', type: 'revenue' as const, register: 'supermarket' },
+  { id: 'acc_juice_coll', name: 'Juice Collections', type: 'revenue' as const, register: 'supermarket' },
+  { id: 'acc_neck_coll', name: 'Necklace Collections', type: 'revenue' as const, register: 'supermarket' },
+  { id: 'acc_inter_reg', name: 'Inter-Register Transfer Account', type: 'asset' as const },
+  { id: 'acc_equity', name: 'Opening Balance Equity', type: 'equity' as const },
+  { id: 'acc_shortage', name: 'Cash Shortage Adjustment', type: 'expense' as const },
+  { id: 'acc_surplus', name: 'Cash Surplus Adjustment', type: 'revenue' as const },
+  { id: 'acc_exp_general', name: 'General & Grocery Expenses', type: 'expense' as const },
+  { id: 'acc_exp_sugar', name: 'Sugar & Supplies Expense', type: 'expense' as const },
+  { id: 'acc_exp_water', name: 'Utilities & Water Expense', type: 'expense' as const },
+  { id: 'acc_exp_cafe', name: 'Café Operating Expense', type: 'expense' as const },
+];
 
 export const BASE_CHART_OF_ACCOUNTS: Account[] = [
   ...DEFAULT_ACCOUNTS.map((a) => ({ ...a, active: true })),
@@ -8,7 +28,6 @@ export const BASE_CHART_OF_ACCOUNTS: Account[] = [
   { id: 'acc_company_bank', name: 'Company Bank Account', type: 'asset', register: 'bank_payment', active: true },
   { id: 'acc_staff_salary', name: 'Staff Salary', type: 'expense', register: 'general', active: true },
   { id: 'acc_staff_advance', name: 'Staff Advance', type: 'expense', register: 'general', active: true },
-  { id: 'acc_staff_exp_advance', name: 'Staff Expense Advance', type: 'expense', register: 'general', active: true },
   { id: 'acc_buggy_fuel', name: 'Buggy Fuel & Petrol', type: 'expense', register: 'ticket_counter', active: true },
   { id: 'acc_buggy_rent', name: 'Buggy Station Rent', type: 'expense', register: 'ticket_counter', active: true },
   { id: 'acc_buggy_rev', name: 'Buggy Rent Revenue', type: 'revenue', register: 'ticket_counter', active: true },
@@ -17,18 +36,23 @@ export const BASE_CHART_OF_ACCOUNTS: Account[] = [
   { id: 'acc_owner_draw', name: 'Owner Personal Drawings - Faran', type: 'equity', register: 'ticket_counter', active: true },
 ];
 
-export const STAFF_EXPENSE_ADVANCE_CATEGORY = 'Staff Expense Advance';
+export const STAFF_EXPENSE_ADVANCE_CATEGORY = 'Staff Expense Advance Receivable';
 
 export const EXPENSE_SUBCATEGORIES_BY_CATEGORY: Record<string, string[]> = {
+  'Staff Expense Advance Receivable': [
+    'Operational Purchase Advance',
+    'Petty Expense Advance',
+    'Advance Given to Staff',
+    'Unspent Advance Returned',
+    'Excess Spent Reimbursement',
+  ],
   'Staff Expense Advance': [
     'Advance Given to Staff',
-    'Bills Submitted Against Advance',
     'Unspent Advance Returned',
     'Excess Spent Reimbursement',
   ],
   'Staff Advances & Withdrawals': [
     'Advance Given to Staff',
-    'Bills Submitted Against Advance',
     'Unspent Advance Returned',
     'Staff Withdrawal (Bill Pending)',
   ],
@@ -122,7 +146,7 @@ export const EXPENSE_SUBCATEGORIES_BY_CATEGORY: Record<string, string[]> = {
   ],
   'Staff Advance': [
     'Salary Deduction Advance',
-    'Expense Advance (Bills Against)',
+    'Emergency Salary Advance',
   ],
   'Marketing & Customer Reviews': [
     'Customer Review Incentives',
@@ -232,6 +256,7 @@ export function getMergedCategoryOptions(
 }
 
 export function isSalaryOrAdvanceCategory(category: string): boolean {
+  if (isExpenseAdvanceCategory(category)) return false;
   const c = String(category || '').trim().toLowerCase();
   return (
     c === 'staff salary' ||
@@ -245,6 +270,7 @@ export function isSalaryOrAdvanceCategory(category: string): boolean {
 export function isExpenseAdvanceCategory(category: string): boolean {
   const c = String(category || '').trim().toLowerCase();
   return (
+    c === 'staff expense advance receivable' ||
     c === 'staff expense advance' ||
     c === 'staff advances & withdrawals' ||
     c.includes('expense advance')

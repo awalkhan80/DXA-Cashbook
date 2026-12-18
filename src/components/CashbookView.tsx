@@ -204,23 +204,33 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5 mb-1">
                       <span className="font-mono text-xs text-slate-500">{tx.date}</span>
                       <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        tx.register === 'ticket_counter'
-                          ? 'bg-indigo-50 text-indigo-700'
-                          : tx.register === 'bank_payment'
-                            ? 'bg-blue-50 text-blue-700'
-                            : tx.register === 'general'
-                              ? 'bg-amber-50 text-amber-800'
-                              : 'bg-emerald-50 text-emerald-700'
+                        tx.advanceAction === 'advance_given'
+                          ? 'bg-sky-50 text-sky-700'
+                          : tx.advanceAction === 'bill_against_advance'
+                            ? 'bg-violet-50 text-violet-700'
+                            : tx.advanceAction === 'advance_returned'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : tx.register === 'ticket_counter'
+                                ? 'bg-indigo-50 text-indigo-700'
+                                : tx.register === 'bank_payment'
+                                  ? 'bg-blue-50 text-blue-700'
+                                  : tx.register === 'general'
+                                    ? 'bg-amber-50 text-amber-800'
+                                    : 'bg-emerald-50 text-emerald-700'
                       }`}>
-                        {tx.register === 'ticket_counter'
-                          ? 'Ticket Counter'
-                          : tx.register === 'bank_payment'
-                            ? 'Bank Payment'
-                            : tx.register === 'general'
-                              ? tx.advanceAction === 'bill_against_advance'
-                                ? 'Advance Bill'
-                                : 'Owner / General'
-                              : 'Supermarket'}
+                        {tx.advanceAction === 'advance_given'
+                          ? 'Advance Asset'
+                          : tx.advanceAction === 'bill_against_advance'
+                            ? 'Advance Bill'
+                            : tx.advanceAction === 'advance_returned'
+                              ? 'Advance Return'
+                              : tx.register === 'ticket_counter'
+                                ? 'Ticket Counter'
+                                : tx.register === 'bank_payment'
+                                  ? 'Bank Payment'
+                                  : tx.register === 'general'
+                                    ? 'Owner / General'
+                                    : 'Supermarket'}
                       </span>
                       {duplicateIds.has(tx.id) && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
@@ -258,6 +268,11 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                     {tx.subCategory && (
                       <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-medium">
                         {tx.subCategory}
+                      </span>
+                    )}
+                    {tx.advanceTransactionId && (tx.advanceAction === 'bill_against_advance' || tx.advanceAction === 'advance_returned') && (
+                      <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 font-mono text-[10px] font-semibold">
+                        vs {tx.advanceTransactionId}
                       </span>
                     )}
                   </div>
@@ -350,23 +365,33 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                        tx.register === 'ticket_counter'
-                          ? 'bg-indigo-50 text-indigo-700'
-                          : tx.register === 'bank_payment'
-                            ? 'bg-blue-50 text-blue-700'
-                            : tx.register === 'general'
-                              ? 'bg-amber-50 text-amber-800'
-                              : 'bg-emerald-50 text-emerald-700'
+                        tx.advanceAction === 'advance_given'
+                          ? 'bg-sky-50 text-sky-700'
+                          : tx.advanceAction === 'bill_against_advance'
+                            ? 'bg-violet-50 text-violet-700'
+                            : tx.advanceAction === 'advance_returned'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : tx.register === 'ticket_counter'
+                                ? 'bg-indigo-50 text-indigo-700'
+                                : tx.register === 'bank_payment'
+                                  ? 'bg-blue-50 text-blue-700'
+                                  : tx.register === 'general'
+                                    ? 'bg-amber-50 text-amber-800'
+                                    : 'bg-emerald-50 text-emerald-700'
                       }`}>
-                        {tx.register === 'ticket_counter'
-                          ? 'Ticket Counter'
-                          : tx.register === 'bank_payment'
-                            ? 'Bank Payment'
-                            : tx.register === 'general'
-                              ? tx.advanceAction === 'bill_against_advance'
-                                ? 'Advance Bill'
-                                : 'Owner / General'
-                              : 'Supermarket'}
+                        {tx.advanceAction === 'advance_given'
+                          ? 'Advance Asset'
+                          : tx.advanceAction === 'bill_against_advance'
+                            ? 'Advance Bill'
+                            : tx.advanceAction === 'advance_returned'
+                              ? 'Advance Return'
+                              : tx.register === 'ticket_counter'
+                                ? 'Ticket Counter'
+                                : tx.register === 'bank_payment'
+                                  ? 'Bank Payment'
+                                  : tx.register === 'general'
+                                    ? 'Owner / General'
+                                    : 'Supermarket'}
                       </span>
                     </td>
                     <td className="py-3 px-4 font-medium text-slate-900">{tx.description}</td>
@@ -378,6 +403,11 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                         {tx.subCategory && (
                           <span className="text-[11px] font-medium text-indigo-700">
                             {tx.subCategory}
+                          </span>
+                        )}
+                        {tx.advanceTransactionId && (tx.advanceAction === 'bill_against_advance' || tx.advanceAction === 'advance_returned') && (
+                          <span className="text-[10px] font-mono font-semibold text-sky-700">
+                            Settled vs {tx.advanceTransactionId}
                           </span>
                         )}
                       </div>

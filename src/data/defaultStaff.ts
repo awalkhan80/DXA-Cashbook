@@ -1,4 +1,5 @@
 import { PayrollPaymentSourceKey, StaffMember, Transaction } from '../types/accounting';
+import { isExpenseAdvanceCategory } from './defaultAccounts';
 
 export interface PayrollPaymentSourceOption {
   key: PayrollPaymentSourceKey;
@@ -74,7 +75,16 @@ export const DEFAULT_STAFF_LIST: StaffMember[] = [
 
 export function isPayrollTransaction(tx: Transaction): boolean {
   if (!tx || tx.type !== 'expense') return false;
+  if (tx.advanceAction || tx.advanceTransactionId) return false;
+  if (
+    isExpenseAdvanceCategory(tx.category) ||
+    isExpenseAdvanceCategory(tx.sourceAccount) ||
+    isExpenseAdvanceCategory(tx.targetAccount)
+  ) {
+    return false;
+  }
   const cat = String(tx.category || '').trim().toLowerCase();
+  if (cat === 'staff advances & withdrawals') return false;
   return (
     cat === 'staff salary' ||
     cat === 'staff advance' ||

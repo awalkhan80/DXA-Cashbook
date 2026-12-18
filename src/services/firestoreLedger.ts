@@ -29,12 +29,19 @@ import {
   Account,
   CounterSaleRecord,
   JournalEntryLine,
+  StaffExpenseAdvanceRecord,
   StaffMember,
   Transaction,
   TransactionType,
   VatStatus,
 } from '../types/accounting';
 import { calculateBalances, generateJournalEntries } from '../utils/accountingEngine';
+import {
+  buildStaffExpenseAdvanceRecord,
+  isAdvanceGivenTx,
+  isAdvanceReturnedTx,
+  isBillAgainstAdvanceTx,
+} from '../utils/staffExpenseAdvances';
 import {
   computeCounterSaleTotals,
   computeSingleCounterEntry,
@@ -778,10 +785,12 @@ export async function createTransactionInFirestore(
     }
 
     await waitForServerConfirmation();
-    return firestoreDocToTransaction(txId, {
+    const savedTx = firestoreDocToTransaction(txId, {
       ...createDoc,
       status: wantsReversed ? 'reversed' : 'posted',
     });
+    await syncStaffExpenseAdvanceForTx(uid, savedTx);
+    return savedTx;
   } catch (error) {
     if (isConnectivityOrTransientError(error)) {
       throw error;
@@ -827,12 +836,15 @@ export async function updateTransactionInFirestore(
     const updatePatch = buildUpdateDocumentPatch(existing, patch, 'edited');
     await updateDoc(docRef, updatePatch);
     await waitForServerConfirmation();
-    return {
+    const mergedTx: Transaction = {
       ...existing,
       ...patch,
       updatedAt: new Date().toISOString(),
       syncStatus: 'synced',
     };
+    await syncStaffExpenseAdvanceForTx(uid, existing);
+    await syncStaffExpenseAdvanceForTx(uid, mergedTx);
+    return mergedTx;
   } catch (error) {
     if (error instanceof ConflictError || isConnectivityOrTransientError(error)) {
       throw error;
@@ -890,13 +902,15 @@ export async function reverseTransactionInFirestore(
     });
     await waitForServerConfirmation();
 
-    return {
+    const reversedTx: Transaction = {
       ...existing,
       status: 'reversed',
       history: nextHistory,
       updatedAt: new Date().toISOString(),
       syncStatus: 'synced',
     };
+    await syncStaffExpenseAdvanceForTx(uid, existing);
+    return reversedTx;
   } catch (error) {
     if (error instanceof ConflictError || isConnectivityOrTransientError(error)) {
       throw error;
@@ -916,8 +930,14 @@ export async function deleteTransactionInFirestore(uid: string, id: string): Pro
     if (!snap.exists()) {
       return;
     }
+    const existing = firestoreDocToTransaction(
+      snap.id,
+      snap.data() as Record<string, unknown>,
+      false
+    );
     await deleteDoc(docRef);
     await waitForServerConfirmation();
+    await syncStaffExpenseAdvanceForTx(uid, existing);
   } catch (error) {
     if (isConnectivityOrTransientError(error)) {
       throw error;
@@ -1672,6 +1692,142 @@ export async function deleteCounterSaleFromFirestore(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ==========================================
+// Staff Expense Advances (/users/{userId}/staffExpenseAdvances)
+// Operational Asset / Receivable — isolated from Payroll/Salary
+// ==========================================
+
+const VALID_ADVANCE_STATUS = new Set<StaffExpenseAdvanceRecord['status']>([
+  'open',
+  'partially_settled',
+  'settled',
+]);
+
+export function subscribeToUserStaffExpenseAdvances(
+  uid: string,
+  onData: (records: StaffExpenseAdvanceRecord[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = `users/${uid}/staffExpenseAdvances`;
+  const colRef = collection(db, 'users', uid, 'staffExpenseAdvances');
+  const q = query(colRef, where('ownerId', '==', uid), limit(1000));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows: StaffExpenseAdvanceRecord[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const rawReg = String(data.register || 'ticket_counter') as Transaction['register'];
+        const rawStatus = String(data.status || 'open') as StaffExpenseAdvanceRecord['status'];
+        return {
+          id: sanitizeFirestoreId(String(data.id || d.id), 'adv'),
+          date: sanitizeDateStr(data.date),
+          staffName: sanitizeStr(data.staffName, 120, 'Unassigned Staff'),
+          register: VALID_REGISTERS.has(rawReg) ? rawReg : 'ticket_counter',
+          sourceAccount: sanitizeStr(data.sourceAccount, 120, 'Ticket Counter Cash'),
+          amount: clampNumber(data.amount, 0, 100000000, 0),
+          settledBillsAmount: clampNumber(data.settledBillsAmount, 0, 100000000, 0),
+          returnedCashAmount: clampNumber(data.returnedCashAmount, 0, 100000000, 0),
+          remainingBalance: clampNumber(data.remainingBalance, -100000000, 100000000, 0),
+          status: VALID_ADVANCE_STATUS.has(rawStatus) ? rawStatus : 'open',
+          purpose: sanitizeStr(data.purpose, 300, 'Staff Expense Advance'),
+          linkedTransactionId: sanitizeFirestoreId(
+            String(data.linkedTransactionId || data.id || d.id),
+            'tx'
+          ),
+          createdBy: sanitizeStr(data.createdBy, 120, 'User'),
+        };
+      });
+      rows.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+      onData(rows);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+    }
+  );
+}
+
+export async function syncAdvanceRecordInFirestore(
+  uid: string,
+  advanceIdRaw: string
+): Promise<void> {
+  const safeAdvId = sanitizeFirestoreId(advanceIdRaw, 'adv');
+  const advRef = doc(db, 'users', uid, 'staffExpenseAdvances', safeAdvId);
+  const allTxs = await fetchAllUserTransactions(uid);
+  const advTx = allTxs.find((t) => t.id === safeAdvId && t.status === 'posted' && isAdvanceGivenTx(t));
+
+  if (!advTx) {
+    const existingSnap = await getDoc(advRef);
+    if (existingSnap.exists()) {
+      await deleteDoc(advRef);
+    }
+    return;
+  }
+
+  const record = buildStaffExpenseAdvanceRecord(advTx, allTxs);
+  const snap = await getDoc(advRef);
+  if (snap.exists()) {
+    await updateDoc(advRef, {
+      date: normalizeDateStr(record.date),
+      staffName: sanitizeStr(record.staffName, 120, 'Unassigned Staff'),
+      register: record.register,
+      sourceAccount: sanitizeStr(record.sourceAccount, 120, 'Ticket Counter Cash'),
+      amount: clampNumber(record.amount, 0, 100000000, 0),
+      settledBillsAmount: clampNumber(record.settledBillsAmount, 0, 100000000, 0),
+      returnedCashAmount: clampNumber(record.returnedCashAmount, 0, 100000000, 0),
+      remainingBalance: clampNumber(record.remainingBalance, -100000000, 100000000, 0),
+      status: VALID_ADVANCE_STATUS.has(record.status) ? record.status : 'open',
+      purpose: sanitizeStr(record.purpose, 300, 'Staff Expense Advance'),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(advRef, {
+      id: safeAdvId,
+      ownerId: uid,
+      date: normalizeDateStr(record.date),
+      staffName: sanitizeStr(record.staffName, 120, 'Unassigned Staff'),
+      register: record.register,
+      sourceAccount: sanitizeStr(record.sourceAccount, 120, 'Ticket Counter Cash'),
+      amount: clampNumber(record.amount, 0, 100000000, 0),
+      settledBillsAmount: clampNumber(record.settledBillsAmount, 0, 100000000, 0),
+      returnedCashAmount: clampNumber(record.returnedCashAmount, 0, 100000000, 0),
+      remainingBalance: clampNumber(record.remainingBalance, -100000000, 100000000, 0),
+      status: VALID_ADVANCE_STATUS.has(record.status) ? record.status : 'open',
+      purpose: sanitizeStr(record.purpose, 300, 'Staff Expense Advance'),
+      linkedTransactionId: sanitizeFirestoreId(record.linkedTransactionId, 'tx'),
+      createdBy: sanitizeStr(record.createdBy, 120, 'User'),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+async function syncStaffExpenseAdvanceForTx(
+  uid: string,
+  tx: Transaction
+): Promise<void> {
+  try {
+    if (isAdvanceGivenTx(tx)) {
+      await syncAdvanceRecordInFirestore(uid, tx.id);
+    } else if (
+      (isBillAgainstAdvanceTx(tx) || isAdvanceReturnedTx(tx)) &&
+      tx.advanceTransactionId
+    ) {
+      await syncAdvanceRecordInFirestore(uid, tx.advanceTransactionId);
+    } else if (tx.advanceTransactionId) {
+      await syncAdvanceRecordInFirestore(uid, tx.advanceTransactionId);
+    }
+  } catch {
+    // Non-blocking sync so transaction ledger stays authoritative if rules deploy is pending
+  }
+}
+
 
 
 

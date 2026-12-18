@@ -1,10 +1,10 @@
-import { StaffMember, Transaction } from '../types/accounting';
+import { StaffExpenseAdvanceRecord, StaffMember, Transaction } from '../types/accounting';
 import { STAFF_EXPENSE_ADVANCE_CATEGORY, isExpenseAdvanceCategory } from '../data/defaultAccounts';
 
 export function isBillAgainstAdvanceTx(tx: Transaction): boolean {
   if (!tx || tx.status !== 'posted' || tx.type !== 'expense') return false;
   if (tx.advanceAction === 'bill_against_advance') return true;
-  if (String(tx.sourceAccount || '').trim().toLowerCase() === 'staff expense advance') return true;
+  if (isExpenseAdvanceCategory(tx.sourceAccount)) return true;
   if (String(tx.subCategory || '').trim().toLowerCase() === 'bills submitted against advance') {
     return true;
   }
@@ -63,12 +63,16 @@ export function resolveAdvanceStaffName(
 }
 
 export interface AdvanceRecordStatus {
+  id: string;
   tx: Transaction;
   staffName: string;
   advanceAmount: number;
   settledBills: number;
   cashReturned: number;
   remainingBalance: number;
+  status: 'open' | 'partially_settled' | 'settled';
+  bills: Transaction[];
+  returns: Transaction[];
 }
 
 export interface StaffAdvanceSummaryRow {
@@ -89,6 +93,7 @@ export interface StaffAdvanceSummaryRow {
 export interface StaffAdvanceLedgerSummary {
   staffSummaries: StaffAdvanceSummaryRow[];
   openAdvanceRecords: AdvanceRecordStatus[];
+  allAdvanceRecords: AdvanceRecordStatus[];
   totals: {
     totalAdvanceGiven: number;
     totalBillsSubmitted: number;
@@ -102,9 +107,23 @@ function roundMoney(val: number): number {
   return Math.round((Number(val) || 0) * 100) / 100;
 }
 
+function resolveAdvanceStatus(
+  advanceAmount: number,
+  settledBills: number,
+  cashReturned: number,
+  remainingBalance: number
+): 'open' | 'partially_settled' | 'settled' {
+  if (remainingBalance <= 0.005) return 'settled';
+  if (settledBills > 0.005 || cashReturned > 0.005 || remainingBalance < advanceAmount - 0.005) {
+    return 'partially_settled';
+  }
+  return 'open';
+}
+
 export function computeStaffAdvanceLedger(
   transactions: Transaction[],
-  staffMembers: StaffMember[] = []
+  staffMembers: StaffMember[] = [],
+  advanceRecords: StaffExpenseAdvanceRecord[] = []
 ): StaffAdvanceLedgerSummary {
   const posted = (Array.isArray(transactions) ? transactions : []).filter(
     (t) => t && t.status === 'posted'
@@ -134,21 +153,69 @@ export function computeStaffAdvanceLedger(
     return bucket;
   };
 
+  const seenAdvanceIds = new Set<string>();
+  const advanceStaffById = new Map<string, string>();
+
   for (const tx of posted) {
     if (isAdvanceGivenTx(tx)) {
       const name = resolveAdvanceStaffName(tx, staffMembers);
       ensureStaffBucket(name).advanceTxs.push(tx);
-    } else if (isBillAgainstAdvanceTx(tx)) {
-      const name = resolveAdvanceStaffName(tx, staffMembers);
+      seenAdvanceIds.add(tx.id);
+      advanceStaffById.set(tx.id, name);
+    }
+  }
+
+  // Merge standalone DB advance records if their linked transaction isn't in the current snapshot
+  for (const rec of Array.isArray(advanceRecords) ? advanceRecords : []) {
+    if (!rec || !rec.id) continue;
+    const linkedId = rec.linkedTransactionId || rec.id;
+    if (seenAdvanceIds.has(rec.id) || seenAdvanceIds.has(linkedId)) continue;
+    const syntheticTx: Transaction = {
+      id: rec.id,
+      timestamp: `${rec.date}T00:00:00.000Z`,
+      date: rec.date,
+      register: rec.register,
+      type: 'expense',
+      sourceAccount: rec.sourceAccount,
+      targetAccount: STAFF_EXPENSE_ADVANCE_CATEGORY,
+      amount: roundMoney(rec.amount),
+      description: rec.purpose || `Staff Expense Advance — ${rec.staffName}`,
+      category: STAFF_EXPENSE_ADVANCE_CATEGORY,
+      subCategory: 'Advance Given to Staff',
+      staffName: rec.staffName,
+      advanceAction: 'advance_given',
+      vatStatus: 'no_vat',
+      vatPercentage: 0,
+      vatAmount: 0,
+      totalPaid: roundMoney(rec.amount),
+      status: 'posted',
+      journalEntries: [],
+      createdBy: rec.createdBy || 'User',
+    };
+    ensureStaffBucket(rec.staffName).advanceTxs.push(syntheticTx);
+    seenAdvanceIds.add(rec.id);
+    advanceStaffById.set(rec.id, rec.staffName);
+  }
+
+  for (const tx of posted) {
+    if (isBillAgainstAdvanceTx(tx)) {
+      const linkedStaff = tx.advanceTransactionId
+        ? advanceStaffById.get(tx.advanceTransactionId)
+        : undefined;
+      const name = linkedStaff || resolveAdvanceStaffName(tx, staffMembers);
       ensureStaffBucket(name).billTxs.push(tx);
     } else if (isAdvanceReturnedTx(tx)) {
-      const name = resolveAdvanceStaffName(tx, staffMembers);
+      const linkedStaff = tx.advanceTransactionId
+        ? advanceStaffById.get(tx.advanceTransactionId)
+        : undefined;
+      const name = linkedStaff || resolveAdvanceStaffName(tx, staffMembers);
       ensureStaffBucket(name).returnTxs.push(tx);
     }
   }
 
   const staffSummaries: StaffAdvanceSummaryRow[] = [];
   const openAdvanceRecords: AdvanceRecordStatus[] = [];
+  const allAdvanceRecords: AdvanceRecordStatus[] = [];
 
   for (const bucket of staffMap.values()) {
     const sortedAdvances = bucket.advanceTxs
@@ -161,19 +228,26 @@ export function computeStaffAdvanceLedger(
       .slice()
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 
-    const advanceStatuses: AdvanceRecordStatus[] = sortedAdvances.map((adv) => ({
-      tx: adv,
-      staffName: bucket.staffName,
-      advanceAmount: roundMoney(Number(adv.amount) || 0),
-      settledBills: 0,
-      cashReturned: 0,
-      remainingBalance: roundMoney(Number(adv.amount) || 0),
-    }));
+    const advanceStatuses: AdvanceRecordStatus[] = sortedAdvances.map((adv) => {
+      const advAmt = roundMoney(Number(adv.amount) || 0);
+      return {
+        id: adv.id,
+        tx: adv,
+        staffName: bucket.staffName,
+        advanceAmount: advAmt,
+        settledBills: 0,
+        cashReturned: 0,
+        remainingBalance: advAmt,
+        status: 'open',
+        bills: [],
+        returns: [],
+      };
+    });
 
     const byAdvId = new Map<string, AdvanceRecordStatus>();
-    advanceStatuses.forEach((st) => byAdvId.set(st.tx.id, st));
+    advanceStatuses.forEach((st) => byAdvId.set(st.id, st));
 
-    // Apply explicitly linked bills & returns first
+    // Settle explicitly linked bills against their exact original Advance ID
     const unlinkedBills: Transaction[] = [];
     for (const bill of sortedBills) {
       const amt = roundMoney(Number(bill.amount) || 0);
@@ -183,11 +257,13 @@ export function computeStaffAdvanceLedger(
         target.remainingBalance = roundMoney(
           target.advanceAmount - target.settledBills - target.cashReturned
         );
+        target.bills.push(bill);
       } else {
         unlinkedBills.push(bill);
       }
     }
 
+    // Apply explicitly linked cash returns against their exact original Advance ID
     const unlinkedReturns: Transaction[] = [];
     for (const ret of sortedReturns) {
       const amt = roundMoney(Number(ret.amount) || 0);
@@ -197,12 +273,13 @@ export function computeStaffAdvanceLedger(
         target.remainingBalance = roundMoney(
           target.advanceAmount - target.settledBills - target.cashReturned
         );
+        target.returns.push(ret);
       } else {
         unlinkedReturns.push(ret);
       }
     }
 
-    // Apply unlinked bills/returns FIFO against open advances
+    // Legacy fallback only for historical entries missing advanceTransactionId
     for (const bill of unlinkedBills) {
       let remBill = roundMoney(Number(bill.amount) || 0);
       for (const st of advanceStatuses) {
@@ -213,6 +290,7 @@ export function computeStaffAdvanceLedger(
         st.remainingBalance = roundMoney(
           st.advanceAmount - st.settledBills - st.cashReturned
         );
+        st.bills.push(bill);
         remBill = roundMoney(remBill - apply);
       }
     }
@@ -227,9 +305,23 @@ export function computeStaffAdvanceLedger(
         st.remainingBalance = roundMoney(
           st.advanceAmount - st.settledBills - st.cashReturned
         );
+        st.returns.push(ret);
         remRet = roundMoney(remRet - apply);
       }
     }
+
+    advanceStatuses.forEach((st) => {
+      st.status = resolveAdvanceStatus(
+        st.advanceAmount,
+        st.settledBills,
+        st.cashReturned,
+        st.remainingBalance
+      );
+      allAdvanceRecords.push(st);
+      if (st.remainingBalance > 0.005) {
+        openAdvanceRecords.push(st);
+      }
+    });
 
     const advanceGiven = roundMoney(
       sortedAdvances.reduce((s, t) => s + (Number(t.amount) || 0), 0)
@@ -247,12 +339,6 @@ export function computeStaffAdvanceLedger(
       .filter(Boolean)
       .sort()
       .reverse();
-
-    advanceStatuses.forEach((st) => {
-      if (st.remainingBalance > 0.005) {
-        openAdvanceRecords.push(st);
-      }
-    });
 
     staffSummaries.push({
       staffName: bucket.staffName,
@@ -277,6 +363,9 @@ export function computeStaffAdvanceLedger(
     return b.advanceGiven - a.advanceGiven;
   });
 
+  allAdvanceRecords.sort((a, b) => String(b.tx.date || '').localeCompare(String(a.tx.date || '')));
+  openAdvanceRecords.sort((a, b) => String(a.tx.date || '').localeCompare(String(b.tx.date || '')));
+
   const totalAdvanceGiven = roundMoney(
     staffSummaries.reduce((s, r) => s + r.advanceGiven, 0)
   );
@@ -296,6 +385,7 @@ export function computeStaffAdvanceLedger(
   return {
     staffSummaries,
     openAdvanceRecords,
+    allAdvanceRecords,
     totals: {
       totalAdvanceGiven,
       totalBillsSubmitted,
@@ -303,6 +393,48 @@ export function computeStaffAdvanceLedger(
       totalRemainingWithStaff,
       activeHoldersCount,
     },
+  };
+}
+
+export function buildStaffExpenseAdvanceRecord(
+  advanceTx: Transaction,
+  allTransactions: Transaction[],
+  staffMembers: StaffMember[] = []
+): StaffExpenseAdvanceRecord {
+  const posted = (Array.isArray(allTransactions) ? allTransactions : []).filter(
+    (t) => t && t.status === 'posted' && t.advanceTransactionId === advanceTx.id
+  );
+  const settledBillsAmount = roundMoney(
+    posted
+      .filter((t) => isBillAgainstAdvanceTx(t))
+      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
+  );
+  const returnedCashAmount = roundMoney(
+    posted
+      .filter((t) => isAdvanceReturnedTx(t))
+      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
+  );
+  const amount = roundMoney(Number(advanceTx.amount) || 0);
+  const remainingBalance = roundMoney(amount - settledBillsAmount - returnedCashAmount);
+  return {
+    id: advanceTx.id,
+    date: advanceTx.date,
+    staffName: resolveAdvanceStaffName(advanceTx, staffMembers).slice(0, 120),
+    register: advanceTx.register,
+    sourceAccount: String(advanceTx.sourceAccount || 'Ticket Counter Cash').slice(0, 120),
+    amount,
+    settledBillsAmount,
+    returnedCashAmount,
+    remainingBalance,
+    status: resolveAdvanceStatus(
+      amount,
+      settledBillsAmount,
+      returnedCashAmount,
+      remainingBalance
+    ),
+    purpose: String(advanceTx.description || `Staff Expense Advance — ${advanceTx.staffName || ''}`).slice(0, 300),
+    linkedTransactionId: advanceTx.id,
+    createdBy: String(advanceTx.createdBy || 'User').slice(0, 120),
   };
 }
 
@@ -363,8 +495,14 @@ export function buildBillAgainstAdvancePayload(params: {
   invoiceNumber?: string;
   referenceId?: string;
   description?: string;
-  advanceTransactionId?: string;
+  advanceTransactionId: string;
 }): Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'> {
+  const cleanAdvId = String(params.advanceTransactionId || '').trim();
+  if (!cleanAdvId) {
+    throw new Error(
+      'Original Staff Expense Advance ID is required when settling bills against an advance.'
+    );
+  }
   const amt = roundMoney(params.amount);
   const cleanStaff = params.staffName.trim().slice(0, 120);
   const cleanCategory = (params.category || 'General Expenses').trim().slice(0, 120);
@@ -380,16 +518,16 @@ export function buildBillAgainstAdvancePayload(params: {
     amount: amt,
     description: (
       params.description?.trim() ||
-      `Bill by ${cleanStaff}: ${cleanCategory}${cleanSub ? ` (${cleanSub})` : ''}${cleanSupplier ? ` — ${cleanSupplier}` : ''}`
+      `Bill by ${cleanStaff} [${cleanAdvId}]: ${cleanCategory}${cleanSub ? ` (${cleanSub})` : ''}${cleanSupplier ? ` — ${cleanSupplier}` : ''}`
     ).slice(0, 300),
     category: cleanCategory,
     subCategory: cleanSub,
     staffName: cleanStaff,
     advanceAction: 'bill_against_advance',
-    advanceTransactionId: params.advanceTransactionId?.trim() || undefined,
+    advanceTransactionId: cleanAdvId,
     supplierName: cleanSupplier || cleanStaff,
     invoiceNumber: params.invoiceNumber?.trim() || undefined,
-    referenceId: params.referenceId?.trim() || `Advance Bill (${cleanStaff})`,
+    referenceId: params.referenceId?.trim() || `Advance Bill (${cleanAdvId})`,
     vatStatus: 'no_vat',
     vatPercentage: 0,
     vatAmount: 0,
@@ -405,8 +543,14 @@ export function buildAdvanceReturnPayload(params: {
   staffName: string;
   description?: string;
   referenceId?: string;
-  advanceTransactionId?: string;
+  advanceTransactionId: string;
 }): Omit<Transaction, 'id' | 'timestamp' | 'status' | 'journalEntries'> {
+  const cleanAdvId = String(params.advanceTransactionId || '').trim();
+  if (!cleanAdvId) {
+    throw new Error(
+      'Original Staff Expense Advance ID is required when recording unspent cash returned against an advance.'
+    );
+  }
   const amt = roundMoney(params.amount);
   const cleanStaff = params.staffName.trim().slice(0, 120);
   const targetAccount =
@@ -420,15 +564,16 @@ export function buildAdvanceReturnPayload(params: {
     targetAccount,
     amount: amt,
     description: (
-      params.description?.trim() || `Unspent Expense Advance Returned by ${cleanStaff}`
+      params.description?.trim() ||
+      `Unspent Expense Advance Returned by ${cleanStaff} [${cleanAdvId}]`
     ).slice(0, 300),
     category: STAFF_EXPENSE_ADVANCE_CATEGORY,
     subCategory: 'Unspent Advance Returned',
     staffName: cleanStaff,
     advanceAction: 'advance_returned',
-    advanceTransactionId: params.advanceTransactionId?.trim() || undefined,
+    advanceTransactionId: cleanAdvId,
     supplierName: cleanStaff,
-    referenceId: params.referenceId?.trim() || undefined,
+    referenceId: params.referenceId?.trim() || `Advance Return (${cleanAdvId})`,
     vatStatus: 'no_vat',
     vatPercentage: 0,
     vatAmount: 0,
