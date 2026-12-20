@@ -1184,6 +1184,8 @@ export interface EmployeeCombinedRow {
 export interface PayrollAdvanceReportResult {
   employees: EmployeeCombinedRow[];
   payrollTransactions: Transaction[];
+  filteredAdvanceRecords: ReturnType<typeof computeStaffAdvanceLedger>['allAdvanceRecords'];
+  otherStaffTransactions: Transaction[];
   sourceBreakdown: Array<{
     key: PayrollPaymentSourceKey;
     label: string;
@@ -1198,7 +1200,71 @@ export interface PayrollAdvanceReportResult {
     officeAdvanceIssued: number;
     officeAdvanceOpenBalance: number;
     combinedCashDisbursed: number;
+    otherStaffTxCount: number;
   };
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesStaffInText(haystack: string, staffNameLower: string): boolean {
+  if (!haystack || !staffNameLower) return false;
+  const escaped = escapeRegExp(staffNameLower);
+  const re = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
+  return re.test(haystack);
+}
+
+function isDamageChargesReceivedTx(tx: Transaction): boolean {
+  return String(tx.category || '').trim().toLowerCase() === 'damage charges received';
+}
+
+function resolveTxStaffName(
+  tx: Transaction,
+  staffMembers: StaffMember[] = []
+): string {
+  const explicit = String(tx.staffName || '').trim();
+  if (explicit) return explicit;
+  if (isDamageChargesReceivedTx(tx)) return '';
+
+  const sup = String(tx.supplierName || '').trim();
+  const supLower = sup.toLowerCase();
+  const descLower = String(tx.description || '').toLowerCase();
+
+  // Prefer longest full-name match across supplierName then description
+  const sortedStaff = staffMembers
+    .map((s) => String(s.name || '').trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+
+  for (const name of sortedStaff) {
+    const nLower = name.toLowerCase();
+    if (supLower && (supLower === nLower || matchesStaffInText(supLower, nLower))) {
+      return name;
+    }
+  }
+  for (const name of sortedStaff) {
+    const nLower = name.toLowerCase();
+    if (matchesStaffInText(descLower, nLower)) {
+      return name;
+    }
+  }
+  // Fallback to first-name match only if unique among staff and >= 4 chars
+  const firstCounts = new Map<string, string[]>();
+  for (const name of sortedStaff) {
+    const first = name.split(/\s+/)[0]?.toLowerCase() || '';
+    if (first.length >= 4) {
+      const list = firstCounts.get(first) || [];
+      list.push(name);
+      firstCounts.set(first, list);
+    }
+  }
+  for (const [first, names] of firstCounts.entries()) {
+    if (names.length === 1 && matchesStaffInText(`${supLower} ${descLower}`, first)) {
+      return names[0];
+    }
+  }
+  return '';
 }
 
 export function computePayrollAndAdvanceReport(
@@ -1266,6 +1332,15 @@ export function computePayrollAndAdvanceReport(
   );
 
   const payrollTransactions: Transaction[] = [];
+  const payrollTxIds = new Set<string>();
+  const advanceTxIds = new Set<string>();
+
+  for (const t of safeTxs) {
+    if (!t || t.status !== 'posted') continue;
+    if (isAdvanceGivenTx(t) || isBillAgainstAdvanceTx(t) || isAdvanceReturnedTx(t)) {
+      advanceTxIds.add(t.id);
+    }
+  }
 
   if (scope !== 'office_advance') {
     for (const t of safeTxs) {
@@ -1275,20 +1350,28 @@ export function computePayrollAndAdvanceReport(
       const srcKey = getPayrollPaymentSourceKey(t);
       if (source !== 'all' && srcKey !== source) continue;
 
-      const empName = String(t.staffName || '').trim() || 'Unassigned Staff';
-      if (staffKey && empName.toLowerCase() !== staffKey) continue;
-      const meta = staffMeta.get(empName.toLowerCase());
+      const resolvedName = resolveTxStaffName(t, staffMembers) || 'Unassigned Staff';
+      if (staffKey) {
+        const directMatch = resolvedName.toLowerCase() === staffKey;
+        const textMatch = matchesStaffInText(
+          `${t.supplierName || ''} ${t.description || ''}`.toLowerCase(),
+          staffKey
+        );
+        if (!directMatch && !textMatch) continue;
+      }
+      const meta = staffMeta.get(resolvedName.toLowerCase());
       if (desKey && String(meta?.designation || '').toLowerCase() !== desKey) continue;
 
       const amt = Number(t.totalPaid || t.amount) || 0;
       if (amountQuery.trim() && !matchesAmountQuery(amt, amountQuery)) continue;
       if (q) {
-        const hay = `${empName} ${meta?.designation || ''} ${t.description || ''} ${t.category || ''} ${amt}`.toLowerCase();
+        const hay = `${resolvedName} ${meta?.designation || ''} ${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${amt}`.toLowerCase();
         if (!hay.includes(q)) continue;
       }
 
       payrollTransactions.push(t);
-      const row = ensureEmp(empName);
+      payrollTxIds.add(t.id);
+      const row = ensureEmp(resolvedName);
       const isSalAdv =
         String(t.category || '').toLowerCase().includes('advance') ||
         String(t.subCategory || '').toLowerCase().includes('advance');
@@ -1308,21 +1391,73 @@ export function computePayrollAndAdvanceReport(
     }
   }
 
+  const filteredAdvanceRecords =
+    scope === 'payroll'
+      ? []
+      : advanceLedger.allAdvanceRecords.filter((adv) => {
+          const advName = String(adv.staffName || '').trim();
+          const advKey = advName.toLowerCase();
+          if (staffKey && advKey !== staffKey) return false;
+          const meta = staffMeta.get(advKey);
+          if (desKey && String(meta?.designation || '').toLowerCase() !== desKey) return false;
+          if (startDate && adv.tx.date < startDate) return false;
+          if (endDate && adv.tx.date > endDate) return false;
+          if (source !== 'all' && getPayrollPaymentSourceKey(adv.tx) !== source) return false;
+          if (amountQuery.trim() && !matchesAmountQuery(adv.advanceAmount, amountQuery)) {
+            return false;
+          }
+          if (q) {
+            const hay = `${adv.id} ${advName} ${meta?.designation || ''} ${adv.subCategory} ${adv.billSubCategories.join(' ')} ${adv.tx.description || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
   if (scope !== 'payroll') {
-    for (const s of advanceLedger.staffSummaries) {
-      if (staffKey && s.staffName.trim().toLowerCase() !== staffKey) continue;
-      const meta = staffMeta.get(s.staffName.trim().toLowerCase());
+    for (const adv of filteredAdvanceRecords) {
+      const row = ensureEmp(adv.staffName);
+      row.officeAdvanceIssued += adv.advanceAmount;
+      row.officeAdvanceBillsSettled += adv.settledBills;
+      row.officeAdvanceReturned += adv.cashReturned;
+      row.officeAdvanceOpenBalance += adv.remainingBalance;
+      row.officeAdvanceCount += 1;
+    }
+  }
+
+  // Other posted ledger entries referencing the filtered staff (strictly excluding Payroll,
+  // Office Expense Advances, and Damage Charges Received so every section stays cleanly separated).
+  const otherStaffTransactions: Transaction[] = [];
+  if (staffKey || desKey) {
+    for (const t of safeTxs) {
+      if (!t || t.status !== 'posted') continue;
+      if (payrollTxIds.has(t.id) || advanceTxIds.has(t.id)) continue;
+      if (isPayrollTransaction(t)) continue;
+      if (isDamageChargesReceivedTx(t)) continue;
+      if (startDate && t.date < startDate) continue;
+      if (endDate && t.date > endDate) continue;
+      if (source !== 'all' && getPayrollPaymentSourceKey(t) !== source) continue;
+
+      const resolvedName = resolveTxStaffName(t, staffMembers);
+      const meta = resolvedName ? staffMeta.get(resolvedName.toLowerCase()) : undefined;
+
+      if (staffKey) {
+        const directMatch = resolvedName.toLowerCase() === staffKey;
+        const textMatch = matchesStaffInText(
+          `${t.staffName || ''} ${t.supplierName || ''} ${t.description || ''}`.toLowerCase(),
+          staffKey
+        );
+        if (!directMatch && !textMatch) continue;
+      }
       if (desKey && String(meta?.designation || '').toLowerCase() !== desKey) continue;
+
+      const amt = Number(t.totalPaid || t.amount) || 0;
+      if (amountQuery.trim() && !matchesAmountQuery(amt, amountQuery)) continue;
       if (q) {
-        const hay = `${s.staffName} ${meta?.designation || ''}`.toLowerCase();
+        const hay = `${resolvedName} ${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${t.supplierName || ''} ${amt}`.toLowerCase();
         if (!hay.includes(q)) continue;
       }
-      const row = ensureEmp(s.staffName);
-      row.officeAdvanceIssued = round2(s.advanceGiven);
-      row.officeAdvanceBillsSettled = round2(s.billsSubmitted);
-      row.officeAdvanceReturned = round2(s.cashReturned);
-      row.officeAdvanceOpenBalance = round2(s.remainingBalance);
-      row.officeAdvanceCount = s.advanceCount;
+
+      otherStaffTransactions.push(t);
     }
   }
 
@@ -1332,6 +1467,10 @@ export function computePayrollAndAdvanceReport(
       payrollSalary: round2(e.payrollSalary),
       payrollSalaryAdvance: round2(e.payrollSalaryAdvance),
       payrollTotal: round2(e.payrollTotal),
+      officeAdvanceIssued: round2(e.officeAdvanceIssued),
+      officeAdvanceBillsSettled: round2(e.officeAdvanceBillsSettled),
+      officeAdvanceReturned: round2(e.officeAdvanceReturned),
+      officeAdvanceOpenBalance: round2(e.officeAdvanceOpenBalance),
     }))
     .sort((a, b) => b.payrollTotal + b.officeAdvanceOpenBalance - (a.payrollTotal + a.officeAdvanceOpenBalance));
 
@@ -1357,6 +1496,10 @@ export function computePayrollAndAdvanceReport(
   return {
     employees,
     payrollTransactions: payrollTransactions.sort((a, b) => b.date.localeCompare(a.date)),
+    filteredAdvanceRecords: filteredAdvanceRecords
+      .slice()
+      .sort((a, b) => b.tx.date.localeCompare(a.tx.date)),
+    otherStaffTransactions: otherStaffTransactions.sort((a, b) => b.date.localeCompare(a.date)),
     sourceBreakdown: Array.from(sourceMap.values()).map((s) => ({
       ...s,
       payrollTotal: round2(s.payrollTotal),
@@ -1369,6 +1512,7 @@ export function computePayrollAndAdvanceReport(
       officeAdvanceIssued: round2(totals.officeAdvanceIssued),
       officeAdvanceOpenBalance: round2(totals.officeAdvanceOpenBalance),
       combinedCashDisbursed: round2(totals.combinedCashDisbursed),
+      otherStaffTxCount: otherStaffTransactions.length,
     },
   };
 }

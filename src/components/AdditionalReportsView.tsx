@@ -147,6 +147,7 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
   const [selectedDesignation, setSelectedDesignation] = useState('all');
   const [payrollSource, setPayrollSource] = useState<'all' | PayrollPaymentSourceKey>('all');
   const [payrollScope, setPayrollScope] = useState<'all' | 'payroll' | 'office_advance'>('all');
+  const [showOpenAdvancesOnly, setShowOpenAdvancesOnly] = useState(false);
 
   // VAT & Supplier shared filters
   const [vatStatusFilter, setVatStatusFilter] = useState<'all' | VatStatus>('all');
@@ -188,6 +189,7 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
     setSelectedDesignation('all');
     setPayrollSource('all');
     setPayrollScope('all');
+    setShowOpenAdvancesOnly(false);
     setVatStatusFilter('all');
     setVatRateFilter('all');
     setInvoiceFilter('all');
@@ -351,6 +353,19 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
     ]
   );
 
+  const displayedAdvanceRecords = useMemo(
+    () =>
+      showOpenAdvancesOnly
+        ? payrollReport.filteredAdvanceRecords.filter((a) => a.remainingBalance > 0.005)
+        : payrollReport.filteredAdvanceRecords,
+    [payrollReport.filteredAdvanceRecords, showOpenAdvancesOnly]
+  );
+
+  const openFilteredAdvancesCount = useMemo(
+    () => payrollReport.filteredAdvanceRecords.filter((a) => a.remainingBalance > 0.005).length,
+    [payrollReport.filteredAdvanceRecords]
+  );
+
   const vatReport = useMemo(
     () =>
       computeVatReport(transactions, {
@@ -507,13 +522,15 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
       triggerCsvDownload(csv, `Counter_Sales_Report_${stamp}.csv`);
     } else if (activeReport === 'payroll_advances') {
       const csv = buildGenericCsv(
-        ['Employee', 'Designation', 'Payroll Salary (AED)', 'Salary Advance (AED)', 'Payroll Total (AED)', 'Office Advance Issued (AED)', 'Bills Settled (AED)', 'Cash Returned (AED)', 'Open Office Balance (AED)'],
+        ['Employee', 'Designation', 'Payroll Entries', 'Payroll Salary (AED)', 'Salary Advance (AED)', 'Payroll Total (AED)', 'Office Adv. Count', 'Office Advance Issued (AED)', 'Bills Settled (AED)', 'Cash Returned (AED)', 'Open Office Balance (AED)'],
         payrollReport.employees.map((e) => [
           e.staffName,
           e.designation,
+          e.payrollCount,
           e.payrollSalary.toFixed(2),
           e.payrollSalaryAdvance.toFixed(2),
           e.payrollTotal.toFixed(2),
+          e.officeAdvanceCount,
           e.officeAdvanceIssued.toFixed(2),
           e.officeAdvanceBillsSettled.toFixed(2),
           e.officeAdvanceReturned.toFixed(2),
@@ -698,6 +715,42 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
         ),
         'Payroll Entries'
       );
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(
+          payrollReport.filteredAdvanceRecords.map((adv) => ({
+            'Advance ID': adv.id,
+            Date: adv.tx.date,
+            Employee: adv.staffName,
+            'Sub-Category': adv.subCategory,
+            'Bill Sub-Categories': adv.billSubCategories.join(', '),
+            Status: adv.status === 'partially_settled' ? 'Partial' : adv.status === 'settled' ? 'Settled' : 'Open',
+            'Issued (AED)': adv.advanceAmount,
+            'Bills Settled (AED)': adv.settledBills,
+            'Cash Returned (AED)': adv.cashReturned,
+            'Open Balance (AED)': adv.remainingBalance,
+            'Track Only': isTrackOnlyAdvanceTx(adv.tx) ? 'Yes' : 'No',
+          }))
+        ),
+        'Office Advance IDs'
+      );
+      if (payrollReport.otherStaffTransactions.length > 0) {
+        XLSX.utils.book_append_sheet(
+          wb,
+          XLSX.utils.json_to_sheet(
+            payrollReport.otherStaffTransactions.map((t) => ({
+              Date: t.date,
+              Register: formatRegisterLabel(t.register),
+              Type: t.type,
+              Category: t.category,
+              'Sub-Category': t.subCategory || '',
+              Description: t.description,
+              'Amount (AED)': Number(t.totalPaid || t.amount) || 0,
+            }))
+          ),
+          'Other Staff Entries'
+        );
+      }
       XLSX.writeFile(wb, `Payroll_vs_Advances_${stamp}.xlsx`);
     } else if (activeReport === 'vat') {
       XLSX.utils.book_append_sheet(
@@ -1589,7 +1642,7 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
                 {payrollReport.employees.length}
               </div>
               <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {payrollReport.payrollTransactions.length} payroll entries
+                {payrollReport.payrollTransactions.length} payroll · {payrollReport.filteredAdvanceRecords.length} adv · {payrollReport.totals.otherStaffTxCount} other
               </div>
             </div>
           </div>
@@ -1658,33 +1711,124 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
             </div>
           </div>
 
-          {payrollReport.advanceLedger.openAdvanceRecords.length > 0 && payrollScope !== 'payroll' && (
+          {payrollScope !== 'office_advance' && payrollReport.payrollTransactions.length > 0 && (
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-100 text-sm font-bold text-slate-900">
-                Open Office Expense Advance IDs ({payrollReport.advanceLedger.openAdvanceRecords.length})
+                Payroll Entries Detail ({payrollReport.payrollTransactions.length})
               </div>
               <div className="overflow-x-auto max-h-80">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-100">
+                    <tr className="text-slate-500 uppercase text-[11px]">
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-3">Employee</th>
+                      <th className="py-2.5 px-3">Category · Sub-Category</th>
+                      <th className="py-2.5 px-3">Source</th>
+                      <th className="py-2.5 px-3">Description</th>
+                      <th className="py-2.5 px-4 text-right">Amount (AED)</th>
+                      {onOpenEditModal && <th className="py-2.5 px-3 text-center print:hidden">Edit</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {payrollReport.payrollTransactions.map((t) => (
+                      <tr key={t.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">{t.date}</td>
+                        <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                          {t.staffName || t.supplierName || 'Unassigned Staff'}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                          {t.category}
+                          {t.subCategory && <span className="text-slate-400"> · {t.subCategory}</span>}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
+                          {formatRegisterLabel(t.register)}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 max-w-xs truncate" title={t.description}>
+                          {t.description || '—'}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
+                          {fmt(Number(t.totalPaid || t.amount) || 0)}
+                        </td>
+                        {onOpenEditModal && (
+                          <td className="py-2.5 px-3 text-center print:hidden">
+                            <button
+                              type="button"
+                              onClick={() => onOpenEditModal(t)}
+                              className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500 hover:text-slate-900"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {payrollScope !== 'payroll' && payrollReport.filteredAdvanceRecords.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-bold text-slate-900">
+                  {showOpenAdvancesOnly ? 'Open Office Expense Advance IDs' : 'Office Expense Advance IDs'} ({displayedAdvanceRecords.length})
+                </div>
+                <div className="flex items-center rounded-lg border border-slate-200 overflow-hidden text-xs font-medium print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowOpenAdvancesOnly(false)}
+                    className={`px-3 py-1 transition-colors ${!showOpenAdvancesOnly ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
+                  >
+                    All ({payrollReport.filteredAdvanceRecords.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowOpenAdvancesOnly(true)}
+                    className={`px-3 py-1 transition-colors border-l border-slate-200 ${showOpenAdvancesOnly ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
+                  >
+                    Open Only ({openFilteredAdvancesCount})
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto max-h-96">
                 <table className="w-full text-left text-xs">
                   <thead className="sticky top-0 bg-slate-50 border-b border-slate-100">
                     <tr className="text-slate-500 uppercase text-[11px]">
                       <th className="py-2.5 px-4">Advance ID</th>
                       <th className="py-2.5 px-3">Date</th>
                       <th className="py-2.5 px-3">Employee</th>
+                      <th className="py-2.5 px-3">Sub-Category</th>
                       <th className="py-2.5 px-3 text-right">Issued</th>
                       <th className="py-2.5 px-3 text-right">Settled</th>
+                      <th className="py-2.5 px-3 text-right">Returned</th>
                       <th className="py-2.5 px-3 text-right">Open Bal</th>
+                      <th className="py-2.5 px-3">Status</th>
                       {onOpenEditModal && <th className="py-2.5 px-3 text-center print:hidden">Edit</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {payrollReport.advanceLedger.openAdvanceRecords
-                      .filter(
-                        (a) =>
-                          selectedStaff === 'all' ||
-                          a.staffName.toLowerCase() === selectedStaff.toLowerCase()
-                      )
-                      .map((adv) => {
+                    {displayedAdvanceRecords.length === 0 ? (
+                      <tr>
+                        <td colSpan={onOpenEditModal ? 10 : 9} className="py-8 text-center text-slate-400">
+                          No open office expense advances match the current filters.
+                        </td>
+                      </tr>
+                    ) : (
+                      displayedAdvanceRecords.map((adv) => {
                         const raw = txById.get(adv.id);
+                        const statusLabel =
+                          adv.status === 'settled'
+                            ? 'Settled'
+                            : adv.status === 'partially_settled'
+                            ? 'Partial'
+                            : 'Open';
+                        const statusClass =
+                          adv.status === 'settled'
+                            ? 'text-emerald-700'
+                            : adv.status === 'partially_settled'
+                            ? 'text-indigo-700'
+                            : 'text-amber-700';
                         return (
                           <tr key={adv.id} className="hover:bg-slate-50">
                             <td className="py-2.5 px-4 font-mono text-slate-700">
@@ -1694,10 +1838,24 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
                               )}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">{adv.tx.date}</td>
-                            <td className="py-2.5 px-3 font-semibold text-slate-900">{adv.staffName}</td>
-                            <td className="py-2.5 px-3 text-right font-mono tabular-nums">{fmt(adv.advanceAmount)}</td>
-                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-indigo-700">{fmt(adv.settledBills)}</td>
-                            <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-amber-700">{fmt(adv.remainingBalance)}</td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">{adv.staffName}</td>
+                            <td className="py-2.5 px-3 text-slate-600">
+                              <span>{adv.subCategory || '—'}</span>
+                              {adv.billSubCategories.length > 0 && (
+                                <span className="block text-[11px] text-slate-400">
+                                  Bills: {adv.billSubCategories.join(', ')}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">{fmt(adv.advanceAmount)}</td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-indigo-700 whitespace-nowrap">{fmt(adv.settledBills)}</td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">{fmt(adv.cashReturned)}</td>
+                            <td className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap ${adv.remainingBalance > 0.005 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                              {fmt(adv.remainingBalance)}
+                            </td>
+                            <td className={`py-2.5 px-3 font-medium whitespace-nowrap ${statusClass}`}>
+                              {statusLabel}
+                            </td>
                             {onOpenEditModal && (
                               <td className="py-2.5 px-3 text-center print:hidden">
                                 {raw && (
@@ -1713,12 +1871,72 @@ export const AdditionalReportsView: React.FC<AdditionalReportsViewProps> = ({
                             )}
                           </tr>
                         );
-                      })}
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
             </div>
           )}
+
+          {(selectedStaff !== 'all' || selectedDesignation !== 'all') &&
+            payrollReport.otherStaffTransactions.length > 0 && (
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-100">
+                  <div className="text-sm font-bold text-slate-900">
+                    Other Ledger Entries for Selected Staff ({payrollReport.otherStaffTransactions.length})
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Separate from Payroll &amp; Office Expense Advances. Damage Charges Received are never linked to staff.
+                  </div>
+                </div>
+                <div className="overflow-x-auto max-h-80">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-slate-50 border-b border-slate-100">
+                      <tr className="text-slate-500 uppercase text-[11px]">
+                        <th className="py-2.5 px-4">Date</th>
+                        <th className="py-2.5 px-3">Register</th>
+                        <th className="py-2.5 px-3">Type</th>
+                        <th className="py-2.5 px-3">Category · Sub-Category</th>
+                        <th className="py-2.5 px-3">Description</th>
+                        <th className="py-2.5 px-4 text-right">Amount (AED)</th>
+                        {onOpenEditModal && <th className="py-2.5 px-3 text-center print:hidden">Edit</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {payrollReport.otherStaffTransactions.map((t) => (
+                        <tr key={t.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">{t.date}</td>
+                          <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">{formatRegisterLabel(t.register)}</td>
+                          <td className="py-2.5 px-3 capitalize text-slate-600 whitespace-nowrap">{t.type}</td>
+                          <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                            {t.category}
+                            {t.subCategory && <span className="text-slate-400"> · {t.subCategory}</span>}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-600 max-w-xs truncate" title={t.description}>
+                            {t.description || '—'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
+                            {fmt(Number(t.totalPaid || t.amount) || 0)}
+                          </td>
+                          {onOpenEditModal && (
+                            <td className="py-2.5 px-3 text-center print:hidden">
+                              <button
+                                type="button"
+                                onClick={() => onOpenEditModal(t)}
+                                className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500 hover:text-slate-900"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
         </div>
       )}
 

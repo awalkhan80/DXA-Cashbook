@@ -1720,6 +1720,133 @@ test('new report engines (P&L, VAT, Suppliers, Payroll vs Office Advances, Excep
   assert.equal(filtered.filteredTransactions[0].id, 'e1');
 });
 
+test('computePayrollAndAdvanceReport returns complete staff-filtered data and excludes Damage Charges Received', () => {
+  const mkTx = (overrides: Partial<Transaction>): Transaction => ({
+    id: overrides.id || 't_x',
+    date: overrides.date || '2026-12-15',
+    timestamp: overrides.timestamp || '2026-12-15T10:00:00Z',
+    register: overrides.register || 'general',
+    type: overrides.type || 'expense',
+    category: overrides.category || 'Other',
+    subCategory: overrides.subCategory || '',
+    sourceAccount: overrides.sourceAccount || 'Cash',
+    targetAccount: overrides.targetAccount || 'Expense',
+    amount: overrides.amount ?? 0,
+    totalPaid: overrides.totalPaid ?? overrides.amount ?? 0,
+    vatStatus: overrides.vatStatus || 'no_vat',
+    vatPercentage: overrides.vatPercentage ?? 0,
+    vatAmount: overrides.vatAmount ?? 0,
+    description: overrides.description || '',
+    status: overrides.status || 'posted',
+    createdBy: overrides.createdBy || 'tester',
+    journalEntries: overrides.journalEntries || [],
+    staffName: overrides.staffName,
+    supplierName: overrides.supplierName,
+    invoiceNumber: overrides.invoiceNumber,
+    advanceAction: overrides.advanceAction,
+    advanceTransactionId: overrides.advanceTransactionId,
+  });
+
+  const staff = [
+    { id: 's1', name: 'Sajid', designation: 'Manager', monthlySalary: 2000, active: true },
+    { id: 's2', name: 'Noman Khan', designation: 'Supervisor', monthlySalary: 2500, active: true },
+  ];
+
+  const txs: Transaction[] = [
+    mkTx({
+      id: 'pay_sajid',
+      date: '2026-12-10',
+      category: 'Staff Salary',
+      description: 'December salary paid to Sajid',
+      amount: 2000,
+    }),
+    mkTx({
+      id: 'adv_open_sajid',
+      date: '2026-12-19',
+      register: 'ticket_counter',
+      category: 'Staff Expense Advance',
+      subCategory: 'Official Expense Advance',
+      advanceAction: 'advance_given',
+      staffName: 'Sajid',
+      amount: 1000,
+    }),
+    mkTx({
+      id: 'adv_settled_sajid',
+      date: '2026-12-11',
+      register: 'ticket_counter',
+      category: 'Staff Expense Advance',
+      subCategory: 'Official Expense Advance',
+      advanceAction: 'advance_given',
+      staffName: 'Sajid',
+      amount: 500,
+    }),
+    mkTx({
+      id: 'bill_sajid',
+      date: '2026-12-12',
+      category: 'Fuel',
+      advanceAction: 'bill_against_advance',
+      advanceTransactionId: 'adv_settled_sajid',
+      staffName: 'Sajid',
+      amount: 500,
+    }),
+    mkTx({
+      id: 'adv_noman',
+      date: '2026-12-14',
+      register: 'ticket_counter',
+      category: 'Staff Expense Advance',
+      advanceAction: 'advance_given',
+      staffName: 'Noman Khan',
+      amount: 750,
+    }),
+    mkTx({
+      id: 'other_sajid',
+      date: '2026-12-16',
+      register: 'bank_payment',
+      category: 'Bank Withdrawal',
+      description: 'Cash withdrawn by Sajid for counter float',
+      amount: 300,
+    }),
+    mkTx({
+      id: 'dmg_sajid',
+      date: '2026-12-17',
+      type: 'receipt',
+      category: 'Damage Charges Received',
+      description: 'Damage Charges collected - Sajid shift',
+      staffName: 'Sajid',
+      amount: 150,
+    }),
+  ];
+
+  const allReport = computePayrollAndAdvanceReport(txs, staff, [], { staffName: 'Sajid' });
+  assert.equal(allReport.payrollTransactions.length, 1);
+  assert.equal(allReport.payrollTransactions[0].id, 'pay_sajid');
+  assert.equal(allReport.filteredAdvanceRecords.length, 2);
+  assert.equal(allReport.employees[0].officeAdvanceIssued, 1500);
+  assert.equal(allReport.employees[0].officeAdvanceBillsSettled, 500);
+  assert.equal(allReport.employees[0].officeAdvanceOpenBalance, 1000);
+  assert.equal(allReport.otherStaffTransactions.length, 1);
+  assert.equal(allReport.otherStaffTransactions[0].id, 'other_sajid');
+  assert.equal(allReport.totals.otherStaffTxCount, 1);
+
+  const dateFiltered = computePayrollAndAdvanceReport(txs, staff, [], {
+    staffName: 'Sajid',
+    startDate: '2026-12-15',
+  });
+  assert.equal(dateFiltered.payrollTransactions.length, 0);
+  assert.equal(dateFiltered.filteredAdvanceRecords.length, 1);
+  assert.equal(dateFiltered.filteredAdvanceRecords[0].id, 'adv_open_sajid');
+  assert.equal(dateFiltered.otherStaffTransactions.length, 1);
+  assert.equal(dateFiltered.otherStaffTransactions[0].id, 'other_sajid');
+
+  const amtFiltered = computePayrollAndAdvanceReport(txs, staff, [], {
+    staffName: 'Sajid',
+    amountQuery: '500',
+  });
+  assert.equal(amtFiltered.filteredAdvanceRecords.length, 1);
+  assert.equal(amtFiltered.filteredAdvanceRecords[0].id, 'adv_settled_sajid');
+  assert.equal(amtFiltered.otherStaffTransactions.length, 0);
+});
+
 
 
 
