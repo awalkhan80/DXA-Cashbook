@@ -690,11 +690,9 @@ export function computeProfitAndLossReport(
     }
 
     if (t.type === 'transfer') {
-      if (t.register === 'supermarket') {
-        transfersIn += amt;
-      } else {
-        transfersOut += amt;
-      }
+      // Internal transfer has both legs: out of source, into destination.
+      transfersOut += amt;
+      transfersIn += amt;
       pRow.transfers += amt;
       pRow.count += 1;
       periodMap.set(pKey, pRow);

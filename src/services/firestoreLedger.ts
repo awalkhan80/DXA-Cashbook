@@ -8,7 +8,9 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
+  startAfter,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -42,6 +44,7 @@ import {
   isAdvanceReturnedTx,
   isBillAgainstAdvanceTx,
 } from '../utils/staffExpenseAdvances';
+import { fetchAllPages } from '../utils/pagination';
 import {
   computeCounterSaleTotals,
   computeSingleCounterEntry,
@@ -674,11 +677,9 @@ export function subscribeToUserTransactions(
   onError: (err: unknown) => void
 ): () => void {
   const colPath = `users/${uid}/transactions`;
-  const q = query(
-    collection(db, 'users', uid, 'transactions'),
-    where('ownerId', '==', uid),
-    limit(2500)
-  );
+  // No limit(): a capped subscription silently dropped transactions from
+  // balances/reports once the ledger passed the cap.
+  const q = query(collection(db, 'users', uid, 'transactions'), where('ownerId', '==', uid));
 
   return onSnapshot(
     q,
@@ -718,19 +719,32 @@ export function subscribeToUserTransactions(
 export async function fetchAllUserTransactions(uid: string): Promise<Transaction[]> {
   const colPath = `users/${uid}/transactions`;
   try {
-    const q = query(
-      collection(db, 'users', uid, 'transactions'),
-      where('ownerId', '==', uid),
-      limit(2500)
-    );
-    const snapshot = await getDocs(q);
-    const txs = snapshot.docs.map((docSnap) =>
-      firestoreDocToTransaction(
-        docSnap.id,
-        docSnap.data() as Record<string, unknown>,
-        docSnap.metadata.hasPendingWrites
-      )
-    );
+    // Cursor-paginate the complete collection; page size bounds each
+    // request only, never the total (old limit(2500) silently truncated).
+    const colRef = collection(db, 'users', uid, 'transactions');
+    const txs = await fetchAllPages<Transaction, unknown>(async (cursor, pageSize) => {
+      const pageQuery = cursor
+        ? query(
+            colRef,
+            where('ownerId', '==', uid),
+            orderBy('__name__'),
+            startAfter(cursor),
+            limit(pageSize)
+          )
+        : query(colRef, where('ownerId', '==', uid), orderBy('__name__'), limit(pageSize));
+      const snapshot = await getDocs(pageQuery);
+      const items = snapshot.docs.map((docSnap) =>
+        firestoreDocToTransaction(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          docSnap.metadata.hasPendingWrites
+        )
+      );
+      return {
+        items,
+        nextCursor: snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null,
+      };
+    });
     txs.sort((a, b) => {
       const d = String(b.date || '').localeCompare(String(a.date || ''));
       if (d !== 0) return d;
@@ -1417,7 +1431,8 @@ export function subscribeToUserCounterSales(
 ): () => void {
   const path = `users/${uid}/counterSales`;
   const colRef = collection(db, 'users', uid, 'counterSales');
-  const q = query(colRef, where('ownerId', '==', uid), limit(500));
+  // No limit(): the old limit(500) silently dropped counter-sale days.
+  const q = query(colRef, where('ownerId', '==', uid));
 
   return onSnapshot(
     q,
@@ -1456,6 +1471,8 @@ export function subscribeToUserCounterSales(
             staffCommissionAmount: savedAmt,
             emergencyFund: Number(data.emergencyFund) || 0,
             pettyCashTicketToSupermarket: Number(data.pettyCashTicketToSupermarket) || 0,
+            cardChargeRate:
+              data.cardChargeRate === undefined ? undefined : Number(data.cardChargeRate),
           });
           const hasManualOpening =
             rawCounter === 'supermarket' &&
@@ -1487,6 +1504,9 @@ export function subscribeToUserCounterSales(
           staffCommissionAmount: Number(data.staffCommission) || 0,
           emergencyFund: Number(data.emergencyFund) || 0,
           pettyCashTicketToSupermarket: Number(data.pettyCashTicketToSupermarket) || 0,
+          cardSale: Number(data.cardSale) || 0,
+          cardChargeRate:
+            data.cardChargeRate === undefined ? undefined : Number(data.cardChargeRate),
         });
         return {
           id: sanitizeFirestoreId(String(data.id || d.id), 'cs'),
@@ -1538,6 +1558,7 @@ export async function saveCounterSaleToFirestore(
           staffCommissionAmount: record.staffCommission,
           emergencyFund: record.emergencyFund,
           pettyCashTicketToSupermarket: record.pettyCashTicketToSupermarket,
+          cardChargeRate: record.cardChargeRate,
         }),
         notes: String(record.notes || '').trim().slice(0, 300),
       }
@@ -1558,6 +1579,8 @@ export async function saveCounterSaleToFirestore(
           staffCommissionAmount: record.staffCommission,
           emergencyFund: record.emergencyFund,
           pettyCashTicketToSupermarket: record.pettyCashTicketToSupermarket,
+          cardSale: record.cardSale,
+          cardChargeRate: record.cardChargeRate,
         }),
         notes: String(record.notes || '').trim().slice(0, 300),
       };
@@ -1638,6 +1661,8 @@ export async function saveCounterSaleToFirestore(
         staffCommission: safeRecord.staffCommission,
         emergencyFund: safeRecord.emergencyFund,
         pettyCashTicketToSupermarket: safeRecord.pettyCashTicketToSupermarket,
+        cardChargeRate: safeRecord.cardChargeRate,
+        cardCharge: safeRecord.cardCharge,
         netCounterSales: safeRecord.netCounterSales,
         cashHandoverTotal: safeRecord.cashHandoverTotal,
         notes: safeRecord.notes,
@@ -1666,6 +1691,8 @@ export async function saveCounterSaleToFirestore(
         staffCommission: safeRecord.staffCommission,
         emergencyFund: safeRecord.emergencyFund,
         pettyCashTicketToSupermarket: safeRecord.pettyCashTicketToSupermarket,
+        cardChargeRate: safeRecord.cardChargeRate,
+        cardCharge: safeRecord.cardCharge,
         netCounterSales: safeRecord.netCounterSales,
         cashHandoverTotal: safeRecord.cashHandoverTotal,
         notes: safeRecord.notes,

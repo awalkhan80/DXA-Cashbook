@@ -24,6 +24,26 @@ export const COUNTER_DEFINITIONS: CounterDefinition[] = [
 
 export const DEFAULT_STAFF_COMMISSION_RATE = 0;
 
+/**
+ * Card swipe (MDR) charge rate %.
+ * TODO(user-confirm): the actual MDR rate is not recorded anywhere in the
+ * code or data, so the default is 0 (no deduction) until the real rate is
+ * confirmed and entered per entry. Do not treat 0 as the real rate: with a
+ * rate set, the charge is DEDUCTED from net sales (never added).
+ */
+export const DEFAULT_CARD_CHARGE_RATE = 0;
+
+export function getEffectiveCardChargeRate(requestedRate?: number): number {
+  if (requestedRate === undefined || !Number.isFinite(requestedRate)) {
+    return DEFAULT_CARD_CHARGE_RATE;
+  }
+  return Math.min(100, Math.max(0, round2(requestedRate)));
+}
+
+export function computeCardCharge(cardSale: number, rate?: number): number {
+  return round2((Math.max(0, round2(cardSale)) * getEffectiveCardChargeRate(rate)) / 100);
+}
+
 export const STAFF_COMMISSION_PERCENT_PRESETS = [0, 5, 10, 15, 20, 25, 50] as const;
 
 export function getCounterDefinition(key?: CounterKey): CounterDefinition {
@@ -96,10 +116,13 @@ export function computeSingleCounterEntry(input: {
   staffCommissionAmount?: number;
   emergencyFund: number;
   pettyCashTicketToSupermarket?: number;
+  cardChargeRate?: number;
 }): {
   counter: CounterKey;
   cashSale: number;
   cardSale: number;
+  cardChargeRate: number;
+  cardCharge: number;
   entryFee: number;
   dailyWages: number;
   supermarket: number;
@@ -133,6 +156,12 @@ export function computeSingleCounterEntry(input: {
 
   // Sales Total = Cash Sale + Card Sale
   const grossTotal = round2(cashSale + cardSale);
+
+  // Card swipe (MDR) charge: deducted from net sales, never added.
+  // It is not a cash deduction (card money is not cash in hand), so the
+  // cash handover below is unchanged; netCounterSales carries the charge.
+  const cardChargeRate = getEffectiveCardChargeRate(input.cardChargeRate);
+  const cardCharge = computeCardCharge(cardSale, cardChargeRate);
 
   let staffCommissionRate = 0;
   let staffCommission = 0;
@@ -179,13 +208,15 @@ export function computeSingleCounterEntry(input: {
       )
     : round2(cashSale - guideCommission - staffCommission - emergencyFund);
   const netCounterSales = allowEntryFee
-    ? round2(grossTotal - entryFee - guideCommission - dailyWages - emergencyFund)
-    : round2(grossTotal - guideCommission - staffCommission - emergencyFund);
+    ? round2(grossTotal - cardCharge - entryFee - guideCommission - dailyWages - emergencyFund)
+    : round2(grossTotal - cardCharge - guideCommission - staffCommission - emergencyFund);
 
   return {
     counter,
     cashSale,
     cardSale,
+    cardChargeRate,
+    cardCharge,
     entryFee,
     dailyWages,
     supermarket: counter === 'supermarket' ? grossTotal : 0,
@@ -273,7 +304,12 @@ export function computeCounterSaleTotals(input: {
   staffCommissionAmount?: number;
   emergencyFund: number;
   pettyCashTicketToSupermarket: number;
+  cardSale?: number;
+  cardChargeRate?: number;
 }): {
+  cardSale: number;
+  cardChargeRate: number;
+  cardCharge: number;
   supermarket: number;
   photo: number;
   cafe: number;
@@ -314,10 +350,19 @@ export function computeCounterSaleTotals(input: {
   const customAmt = Math.max(0, round2(input.staffCommissionAmount || 0));
   const staffCommission =
     staffCommissionRate > 0 ? round2((grossTotal * staffCommissionRate) / 100) : customAmt;
-  const netCounterSales = round2(grossTotal - guideCommission - staffCommission - emergencyFund);
-  const cashHandoverTotal = round2(netCounterSales + pettyCashTicketToSupermarket);
+  const cardSale = Math.max(0, round2(input.cardSale || 0));
+  const cardChargeRate = getEffectiveCardChargeRate(input.cardChargeRate);
+  const cardCharge = computeCardCharge(cardSale, cardChargeRate);
+  const netCounterSales = round2(
+    grossTotal - cardCharge - guideCommission - staffCommission - emergencyFund
+  );
+  // Swipe charge is not cash, so it does not reduce cash handover.
+  const cashHandoverTotal = round2(netCounterSales + cardCharge + pettyCashTicketToSupermarket);
 
   return {
+    cardSale,
+    cardChargeRate,
+    cardCharge,
     supermarket,
     photo,
     cafe,
@@ -444,7 +489,8 @@ export function filterCounterSales(
 export function getRecordTotalDeductions(rec: CounterSaleRecord): number {
   const isSm = isSupermarketCounter(getRecordCounterKey(rec));
   return round2(
-    (isSm ? Number(rec.entryFee) || 0 : 0) +
+    (Number(rec.cardCharge) || 0) +
+      (isSm ? Number(rec.entryFee) || 0 : 0) +
       (Number(rec.guideCommission) || 0) +
       (isSm ? Number(rec.dailyWages) || 0 : 0) +
       (Number(rec.staffCommission) || 0) +
@@ -456,6 +502,7 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
   const totals = {
     cashSale: 0,
     cardSale: 0,
+    cardCharge: 0,
     entryFee: 0,
     dailyWages: 0,
     supermarket: 0,
@@ -480,6 +527,7 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
   for (const r of records) {
     totals.cashSale += Number(r.cashSale) || 0;
     totals.cardSale += Number(r.cardSale) || 0;
+    totals.cardCharge += Number(r.cardCharge) || 0;
     totals.entryFee += Number(r.entryFee) || 0;
     totals.dailyWages += Number(r.dailyWages) || 0;
     totals.supermarket += Number(r.supermarket) || 0;
@@ -503,6 +551,7 @@ export function summarizeCounterSales(records: CounterSaleRecord[]) {
   return {
     cashSale: round2(totals.cashSale),
     cardSale: round2(totals.cardSale),
+    cardCharge: round2(totals.cardCharge),
     entryFee: round2(totals.entryFee),
     dailyWages: round2(totals.dailyWages),
     supermarket: round2(totals.supermarket),
@@ -540,6 +589,7 @@ export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
     'Cash Sale',
     'Card Sale',
     'Total Sale',
+    'Less: Card Swipe Charge',
     'Petty Cash (Ticket Counter to Supermarket)',
     'Less: Entry Fee (Supermarket Only)',
     'Less: Commission To Guide',
@@ -561,6 +611,7 @@ export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
       round2(r.cashSale ?? 0).toFixed(2),
       round2(r.cardSale ?? 0).toFixed(2),
       round2(r.grossTotal).toFixed(2),
+      round2(r.cardCharge ?? 0).toFixed(2),
       round2(r.pettyCashTicketToSupermarket).toFixed(2),
       isSm ? round2(r.entryFee ?? 0).toFixed(2) : '0.00',
       round2(r.guideCommission).toFixed(2),
@@ -581,6 +632,7 @@ export function buildCounterSalesCsv(records: CounterSaleRecord[]): string {
     summary.cashSale.toFixed(2),
     summary.cardSale.toFixed(2),
     summary.grossTotal.toFixed(2),
+    summary.cardCharge.toFixed(2),
     summary.pettyCashTicketToSupermarket.toFixed(2),
     summary.entryFee.toFixed(2),
     summary.guideCommission.toFixed(2),
@@ -605,6 +657,7 @@ export function buildCounterSalesSummaryCsv(records: CounterSaleRecord[]): strin
     'Cash Sale',
     'Card Sale',
     'Total Sale',
+    'Less: Card Swipe Charge',
     'Petty Cash (TC to SM)',
     'Less: Entry Fee (SM)',
     'Less: Guide Commission',
@@ -630,6 +683,7 @@ export function buildCounterSalesSummaryCsv(records: CounterSaleRecord[]): strin
       s.cashSale.toFixed(2),
       s.cardSale.toFixed(2),
       s.grossTotal.toFixed(2),
+      s.cardCharge.toFixed(2),
       isSm ? s.pettyCashTicketToSupermarket.toFixed(2) : '0.00',
       isSm ? s.entryFee.toFixed(2) : '0.00',
       s.guideCommission.toFixed(2),
@@ -648,6 +702,7 @@ export function buildCounterSalesSummaryCsv(records: CounterSaleRecord[]): strin
     grand.cashSale.toFixed(2),
     grand.cardSale.toFixed(2),
     grand.grossTotal.toFixed(2),
+    grand.cardCharge.toFixed(2),
     grand.pettyCashTicketToSupermarket.toFixed(2),
     grand.entryFee.toFixed(2),
     grand.guideCommission.toFixed(2),

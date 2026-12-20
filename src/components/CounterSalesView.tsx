@@ -82,6 +82,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
   const [counter, setCounter] = useState<CounterKey>('supermarket');
   const [cashSale, setCashSale] = useState('');
   const [cardSale, setCardSale] = useState('');
+  const [cardChargeRate, setCardChargeRate] = useState('');
   const [entryFee, setEntryFee] = useState('');
   const [dailyWages, setDailyWages] = useState('');
   const [guideCommission, setGuideCommission] = useState('');
@@ -152,6 +153,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           staffCommissionRate.trim() === '' ? 0 : Number(staffCommissionRate),
         staffCommissionAmount: Number(staffCommissionAmount) || 0,
         emergencyFund: Number(emergencyFund) || 0,
+        cardChargeRate: cardChargeRate.trim() === '' ? undefined : Number(cardChargeRate),
         pettyCashTicketToSupermarket: showSupermarketFields
           ? Number(pettyCashTicketToSupermarket) || 0
           : 0,
@@ -167,6 +169,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
       staffCommissionRate,
       staffCommissionAmount,
       emergencyFund,
+      cardChargeRate,
       pettyCashTicketToSupermarket,
       showSupermarketFields,
     ]
@@ -277,6 +280,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
     setDate(todayStr);
     setCashSale('');
     setCardSale('');
+    setCardChargeRate('');
     setEntryFee('');
     setDailyWages('');
     setGuideCommission('');
@@ -302,6 +306,7 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
           : ''
     );
     setCardSale(rec.cardSale && rec.cardSale > 0 ? String(rec.cardSale) : '');
+    setCardChargeRate(rec.cardChargeRate && rec.cardChargeRate > 0 ? String(rec.cardChargeRate) : '');
     setEntryFee(
       isSupermarketCounter(recCounter) && rec.entryFee && rec.entryFee > 0
         ? String(rec.entryFee)
@@ -695,6 +700,26 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
             />
           </div>
 
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Card Swipe Charge % (MDR)
+            </label>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              max="100"
+              placeholder="0 = not set"
+              value={cardChargeRate}
+              onChange={(e) => setCardChargeRate(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 text-right focus:outline-none focus:bg-white focus:border-emerald-500 tabular-nums"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Deducted from net sale. Leave blank until the bank MDR rate is confirmed.
+            </p>
+          </div>
+
           {showSupermarketFields && (
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-emerald-700 mb-1">
@@ -1049,6 +1074,14 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               )}
             </div>
             <div>
+              <div className="text-[10px] uppercase font-semibold text-slate-500">
+                Less: Card Swipe {liveTotals.cardChargeRate > 0 ? `(${liveTotals.cardChargeRate}%)` : '(rate not set)'}
+              </div>
+              <div className="font-bold text-rose-700 tabular-nums">
+                {liveTotals.cardCharge > 0 ? `- ${fmt(liveTotals.cardCharge)}` : '—'}
+              </div>
+            </div>
+            <div>
               <div className="text-[10px] uppercase font-semibold text-slate-500">Net Counter Sales</div>
               <div className="font-bold text-emerald-700 tabular-nums">AED {fmt(liveTotals.netCounterSales)}</div>
             </div>
@@ -1056,6 +1089,17 @@ export const CounterSalesView: React.FC<CounterSalesViewProps> = ({
               <div className="text-[10px] uppercase font-semibold text-slate-500">Cash Handover</div>
               <div className="font-bold text-slate-900 tabular-nums">AED {fmt(liveTotals.cashHandoverTotal)}</div>
             </div>
+          </div>
+        )}
+
+        {liveTotals.cashHandoverTotal < 0 && (
+          <div className="bg-rose-50 border border-rose-300 text-rose-950 rounded-xl px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>
+              Warning: cash handover is negative (AED {fmt(liveTotals.cashHandoverTotal)}).
+              Deductions exceed cash sale — check guide/staff commission and card sale split
+              before saving.
+            </span>
           </div>
         )}
 

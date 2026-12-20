@@ -49,6 +49,7 @@ export interface CounterSummaryRow {
   entries: number;
   cashSale: number;
   cardSale: number;
+  cardCharge: number;
   entryFee: number;
   dailyWages: number;
   grossTotal: number;
@@ -71,6 +72,7 @@ export function buildCounterWiseBreakdown(records: CounterSaleRecord[]): Counter
       entries: 0,
       cashSale: 0,
       cardSale: 0,
+      cardCharge: 0,
       entryFee: 0,
       dailyWages: 0,
       grossTotal: 0,
@@ -92,6 +94,7 @@ export function buildCounterWiseBreakdown(records: CounterSaleRecord[]): Counter
       row.entries += 1;
       row.cashSale = round2(row.cashSale + (Number(r.cashSale) || 0));
       row.cardSale = round2(row.cardSale + (Number(r.cardSale) || 0));
+      row.cardCharge = round2(row.cardCharge + (Number(r.cardCharge) || 0));
       row.entryFee = round2(row.entryFee + (isSm ? Number(r.entryFee) || 0 : 0));
       row.dailyWages = round2(row.dailyWages + (isSm ? Number(r.dailyWages) || 0 : 0));
       row.grossTotal = round2(row.grossTotal + (Number(r.grossTotal) || 0));

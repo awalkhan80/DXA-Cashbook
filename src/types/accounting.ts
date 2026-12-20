@@ -131,6 +131,8 @@ export interface CounterSaleRecord {
   counter?: CounterKey; // Per-counter entry selection
   cashSale?: number;
   cardSale?: number;
+  cardChargeRate?: number; // Card swipe (MDR) charge % deducted from cardSale; 0/unset = not yet configured
+  cardCharge?: number; // Computed AED swipe charge deducted from net sales (never added)
   entryFee?: number; // Strictly Supermarket only (0 for all other counters)
   dailyWages?: number; // Strictly Supermarket only (minus from cash)
   supermarket: number;

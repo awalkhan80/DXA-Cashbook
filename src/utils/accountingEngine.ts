@@ -65,6 +65,45 @@ export function generateJournalEntries(
   }
 }
 
+export type CashRegisterKey = 'ticket_counter' | 'supermarket';
+
+function cashRegisterFromAccountName(account: unknown): CashRegisterKey | null {
+  const name = String(account || '').trim().toLowerCase();
+  if (name.includes('ticket counter')) return 'ticket_counter';
+  if (name.includes('supermarket')) return 'supermarket';
+  return null;
+}
+
+/**
+ * Resolve both legs of an inter-register transfer.
+ *
+ * A transfer is stored as ONE transaction whose `register` field names the
+ * source register, with sourceAccount/targetAccount naming the two cash
+ * accounts (e.g. "Ticket Counter Cash" -> "Supermarket Cash"). Both legs
+ * must be booked: source register decreases, destination register increases,
+ * combined cash is unchanged. Historically only the register-field leg was
+ * applied, so TC->SM petty cash destroyed cash and SM-register transfers
+ * created it. Account names win; the register field is the fallback source
+ * and the other cash register the fallback destination, so existing
+ * single-leg historical records are interpreted correctly without rewriting
+ * stored history.
+ */
+export function resolveTransferRegisters(
+  t: Pick<Transaction, 'register' | 'sourceAccount' | 'targetAccount'>
+): { source: CashRegisterKey; destination: CashRegisterKey } | null {
+  const namedSource = cashRegisterFromAccountName(t.sourceAccount);
+  const namedDestination = cashRegisterFromAccountName(t.targetAccount);
+  const registerSource: CashRegisterKey | null =
+    t.register === 'ticket_counter' || t.register === 'supermarket' ? t.register : null;
+
+  const source = namedSource || registerSource;
+  if (!source) return null;
+  const other: CashRegisterKey = source === 'ticket_counter' ? 'supermarket' : 'ticket_counter';
+  const destination =
+    namedDestination && namedDestination !== source ? namedDestination : other;
+  return { source, destination };
+}
+
 /**
  * Calculate account balances or register balances from transactions
  */
@@ -101,14 +140,23 @@ export function calculateBalances(transactions: Transaction[]) {
         subLower === 'advance given to staff' ||
         subLower === 'excess spent reimbursement');
 
-    if (t.register === 'ticket_counter') {
+    if (t.type === 'transfer') {
+      // Book BOTH legs: debit destination register, credit source register.
+      const legs = resolveTransferRegisters(t);
+      if (legs) {
+        if (legs.source === 'ticket_counter') ticketCounterCash -= amt;
+        else supermarketCash -= amt;
+        if (legs.destination === 'ticket_counter') ticketCounterCash += amt;
+        else supermarketCash += amt;
+      }
+    } else if (t.register === 'ticket_counter') {
       if (t.type === 'opening_balance' || t.type === 'bank_withdrawal' || t.type === 'receipt' || t.type === 'counter_collection' || t.type === 'surplus') {
         ticketCounterCash += amt;
-      } else if ((t.type === 'expense' && !isAdvBill) || t.type === 'transfer' || t.type === 'shortage') {
+      } else if ((t.type === 'expense' && !isAdvBill) || t.type === 'shortage') {
         ticketCounterCash -= amt;
       }
     } else if (t.register === 'supermarket') {
-      if (t.type === 'opening_balance' || t.type === 'bank_withdrawal' || t.type === 'receipt' || t.type === 'counter_collection' || t.type === 'surplus' || t.type === 'transfer') {
+      if (t.type === 'opening_balance' || t.type === 'bank_withdrawal' || t.type === 'receipt' || t.type === 'counter_collection' || t.type === 'surplus') {
         supermarketCash += amt;
       } else if ((t.type === 'expense' && !isAdvBill) || t.type === 'shortage') {
         supermarketCash -= amt;
@@ -227,14 +275,26 @@ export function matchesAmountQuery(amount: number, rawQuery: string): boolean {
   return false;
 }
 
-export function isCashInTransaction(tx: Pick<Transaction, 'type' | 'register'>): boolean {
+export function isCashInTransaction(
+  tx: Pick<Transaction, 'type' | 'register'> &
+    Partial<Pick<Transaction, 'sourceAccount' | 'targetAccount'>>
+): boolean {
+  if (tx.type === 'transfer') {
+    // A transfer is cash-in only from the destination register's viewpoint.
+    // Without account names, fall back to the legacy register-field meaning.
+    const legs = resolveTransferRegisters({
+      register: tx.register,
+      sourceAccount: tx.sourceAccount || '',
+      targetAccount: tx.targetAccount || '',
+    });
+    return legs ? legs.destination === tx.register : tx.register === 'supermarket';
+  }
   return (
     tx.type === 'opening_balance' ||
     tx.type === 'bank_withdrawal' ||
     tx.type === 'receipt' ||
     tx.type === 'counter_collection' ||
-    tx.type === 'surplus' ||
-    (tx.type === 'transfer' && tx.register === 'supermarket')
+    tx.type === 'surplus'
   );
 }
 
@@ -268,7 +328,13 @@ export function filterAndSummarizeCashFlow(
       t.advanceAction === 'bill_against_advance' ||
       isExpenseAdvanceCategory(t.sourceAccount);
     if (isAdvanceBillSettlement) return false;
-    if (register !== 'all' && t.register !== register) return false;
+    if (register !== 'all' && t.register !== register) {
+      // A transfer touches both registers even though its register field
+      // names only the source; include it in the destination view too.
+      if (t.type !== 'transfer') return false;
+      const legs = resolveTransferRegisters(t);
+      if (!legs || (legs.source !== register && legs.destination !== register)) return false;
+    }
     if (startDate && t.date < startDate) return false;
     if (endDate && t.date > endDate) return false;
     if (amountQuery && !matchesAmountQuery(Number(t.amount) || 0, amountQuery)) return false;
@@ -289,6 +355,30 @@ export function filterAndSummarizeCashFlow(
 
   for (const t of scoped) {
     const amt = Number(t.amount) || 0;
+
+    if (t.type === 'transfer') {
+      const legs = resolveTransferRegisters(t);
+      if (legs && register === 'all') {
+        // Internal transfer: combined cash unchanged, so it is neither
+        // cash-in nor cash-out in the combined view (listed only).
+        if (flow !== 'all') continue;
+        filteredTransactions.push(t);
+        continue;
+      }
+      const isIn = legs ? legs.destination === register : isCashInTransaction(t);
+      if (flow === 'cash_in' && !isIn) continue;
+      if (flow === 'cash_out' && isIn) continue;
+      filteredTransactions.push(t);
+      if (isIn) {
+        cashInTotal += amt;
+        cashInCount += 1;
+      } else {
+        cashOutTotal += amt;
+        cashOutCount += 1;
+      }
+      continue;
+    }
+
     const isIn = isCashInTransaction(t);
 
     if (flow === 'cash_in' && !isIn) continue;
@@ -578,7 +668,10 @@ interface ReportLineItem {
   amount: number;
 }
 
-function splitTransactionsForReport(txs: Transaction[]): {
+function splitTransactionsForReport(
+  txs: Transaction[],
+  registerScope?: CashRegisterKey
+): {
   receipts: ReportLineItem[];
   payments: ReportLineItem[];
   totalReceipts: number;
@@ -599,13 +692,35 @@ function splitTransactionsForReport(txs: Transaction[]): {
 
   for (const t of active) {
     const amt = Number(t.amount) || 0;
+    if (t.type === 'transfer') {
+      // Both legs: payment out of source, receipt into destination.
+      // Per-register sheets show only their own leg; the combined sheet
+      // shows both, so combined balance cash is unchanged by transfers.
+      const legs = resolveTransferRegisters(t);
+      if (legs) {
+        if (!registerScope || registerScope === legs.destination) {
+          receipts.push({
+            date: formatExcelDate(t.date),
+            description: t.description || t.category || 'Transfer In',
+            amount: amt,
+          });
+        }
+        if (!registerScope || registerScope === legs.source) {
+          payments.push({
+            date: formatExcelDate(t.date),
+            description: t.description || t.category || 'Transfer Out',
+            amount: amt,
+          });
+        }
+        continue;
+      }
+    }
     if (
       t.type === 'opening_balance' ||
       t.type === 'bank_withdrawal' ||
       t.type === 'receipt' ||
       t.type === 'counter_collection' ||
-      t.type === 'surplus' ||
-      (t.type === 'transfer' && t.register === 'supermarket')
+      t.type === 'surplus'
     ) {
       receipts.push({
         date: formatExcelDate(t.date),
@@ -631,7 +746,8 @@ function buildReceiptPaymentWorksheet(
   workbook: ExcelJS.Workbook,
   sheetName: string,
   subtitle: string,
-  txs: Transaction[]
+  txs: Transaction[],
+  registerScope?: CashRegisterKey
 ) {
   const ws = workbook.addWorksheet(sheetName, {
     pageSetup: {
@@ -737,7 +853,7 @@ function buildReceiptPaymentWorksheet(
   });
 
   // Data Rows
-  const { receipts, payments, totalReceipts, totalPayments } = splitTransactionsForReport(txs);
+  const { receipts, payments, totalReceipts, totalPayments } = splitTransactionsForReport(txs, registerScope);
   const dataCount = Math.max(receipts.length, payments.length, 1);
   const startDataRow = 6;
   const lastDataRow = startDataRow + dataCount - 1;
@@ -924,8 +1040,15 @@ function buildReceiptPaymentWorksheet(
  */
 export async function exportToExcel(transactions: Transaction[]) {
   const validTxs = Array.isArray(transactions) ? transactions : [];
-  const ticketTx = validTxs.filter((t) => t && t.register === 'ticket_counter');
-  const superTx = validTxs.filter((t) => t && t.register === 'supermarket');
+  const touchesRegister = (t: Transaction, register: CashRegisterKey) =>
+    t.register === register ||
+    (t.type === 'transfer' &&
+      (() => {
+        const legs = resolveTransferRegisters(t);
+        return Boolean(legs && (legs.source === register || legs.destination === register));
+      })());
+  const ticketTx = validTxs.filter((t) => t && touchesRegister(t, 'ticket_counter'));
+  const superTx = validTxs.filter((t) => t && touchesRegister(t, 'supermarket'));
   const cashRegisterTxs = validTxs.filter((t) => t && t.register !== 'bank_payment');
 
   const workbook = new ExcelJS.Workbook();
@@ -936,14 +1059,16 @@ export async function exportToExcel(transactions: Transaction[]) {
     workbook,
     'Ticket Counter',
     'Ticket Counter Cashbook — Receipt & Payment Report',
-    ticketTx
+    ticketTx,
+    'ticket_counter'
   );
 
   buildReceiptPaymentWorksheet(
     workbook,
     'Supermarket',
     'Supermarket Cashbook — Receipt & Payment Report',
-    superTx
+    superTx,
+    'supermarket'
   );
 
   buildReceiptPaymentWorksheet(

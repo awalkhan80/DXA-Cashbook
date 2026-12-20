@@ -47,6 +47,7 @@ import {
 import {
   calculateBalances,
   filterAndSummarizeCashFlow,
+  resolveTransferRegisters,
   findDuplicateMatches,
   findExistingDuplicateIds,
   matchesAmountQuery,
@@ -84,6 +85,7 @@ import {
   saveVerifiedDeviceCache,
 } from '../src/services/offlineQueue';
 import { Transaction } from '../src/types/accounting';
+import { fetchAllPages } from '../src/utils/pagination';
 
 let server: http.Server;
 let baseUrl = '';
@@ -268,8 +270,10 @@ test('filterAndSummarizeCashFlow filters Cash In, Cash Out, register, and date r
       ...INITIAL_TRANSACTIONS[0],
       id: 't3',
       date: '2026-12-02',
-      register: 'supermarket',
+      register: 'ticket_counter',
       type: 'transfer',
+      sourceAccount: 'Ticket Counter Cash',
+      targetAccount: 'Supermarket Cash',
       amount: 200,
       status: 'posted',
     },
@@ -284,16 +288,26 @@ test('filterAndSummarizeCashFlow filters Cash In, Cash Out, register, and date r
     },
   ];
 
+  // Internal TC->SM transfer is neutral in the combined view (both legs).
   const all = filterAndSummarizeCashFlow(sample, { flow: 'all' });
-  assert.equal(all.cashInTotal, 1200);
+  assert.equal(all.cashInTotal, 1000);
   assert.equal(all.cashOutTotal, 350);
-  assert.equal(all.netCashFlow, 850);
+  assert.equal(all.netCashFlow, 650);
   assert.equal(all.filteredTransactions.length, 3);
 
   const onlyIn = filterAndSummarizeCashFlow(sample, { flow: 'cash_in' });
-  assert.equal(onlyIn.cashInTotal, 1200);
+  assert.equal(onlyIn.cashInTotal, 1000);
   assert.equal(onlyIn.cashOutTotal, 0);
-  assert.equal(onlyIn.filteredTransactions.length, 2);
+  assert.equal(onlyIn.filteredTransactions.length, 1);
+
+  // Per-register views see their own leg of the transfer.
+  const tcView = filterAndSummarizeCashFlow(sample, { register: 'ticket_counter' });
+  assert.equal(tcView.cashInTotal, 1000);
+  assert.equal(tcView.cashOutTotal, 550); // 350 expense + 200 transfer out
+  const smView = filterAndSummarizeCashFlow(sample, { register: 'supermarket' });
+  assert.equal(smView.cashInTotal, 200); // transfer in
+  assert.equal(smView.cashOutTotal, 0);
+  assert.equal(smView.filteredTransactions.length, 1);
 
   const onlyOut = filterAndSummarizeCashFlow(sample, { flow: 'cash_out' });
   assert.equal(onlyOut.cashInTotal, 0);
@@ -304,9 +318,9 @@ test('filterAndSummarizeCashFlow filters Cash In, Cash Out, register, and date r
     startDate: '2026-12-02',
     endDate: '2026-12-02',
   });
-  assert.equal(dec2Only.cashInTotal, 200);
+  assert.equal(dec2Only.cashInTotal, 0);
   assert.equal(dec2Only.cashOutTotal, 350);
-  assert.equal(dec2Only.netCashFlow, -150);
+  assert.equal(dec2Only.netCashFlow, -350);
 });
 
 test('parsePastedExcelText and buildTransactionPayloadFromDraft parse Excel TSV rows safely', () => {
@@ -593,7 +607,7 @@ test('Counter Sales computes counters, staff commission rules, emergency fund, p
   const csvHeaderLine = csv.split('\n')[0];
   assert.ok(
     csvHeaderLine.includes(
-      'Cash Sale,Card Sale,Total Sale,Petty Cash (Ticket Counter to Supermarket),Less: Entry Fee (Supermarket Only),Less: Commission To Guide,Less: Daily Wages (SM),Staff Comm %,Less: Staff Sales Commission,Less: Emergency Funds Saving,Total Deductions,Net Sale,Notes'
+      'Cash Sale,Card Sale,Total Sale,Less: Card Swipe Charge,Petty Cash (Ticket Counter to Supermarket),Less: Entry Fee (Supermarket Only),Less: Commission To Guide,Less: Daily Wages (SM),Staff Comm %,Less: Staff Sales Commission,Less: Emergency Funds Saving,Total Deductions,Net Sale,Notes'
     )
   );
   assert.ok(csv.includes('TOTAL'));
@@ -602,7 +616,7 @@ test('Counter Sales computes counters, staff commission rules, emergency fund, p
   const summaryCsvHeader = summaryCsv.split('\n')[0];
   assert.equal(
     summaryCsvHeader,
-    'Counter,Entries,Cash Sale,Card Sale,Total Sale,Petty Cash (TC to SM),Less: Entry Fee (SM),Less: Guide Commission,Less: Daily Wages (SM),Less: Staff Commission,Less: Emergency Fund,Total Deductions,Net Sale'
+    'Counter,Entries,Cash Sale,Card Sale,Total Sale,Less: Card Swipe Charge,Petty Cash (TC to SM),Less: Entry Fee (SM),Less: Guide Commission,Less: Daily Wages (SM),Less: Staff Commission,Less: Emergency Fund,Total Deductions,Net Sale'
   );
   assert.ok(summaryCsv.includes('GRAND TOTAL'));
 });
@@ -1853,3 +1867,135 @@ test('computePayrollAndAdvanceReport returns complete staff-filtered data and ex
 
 
 
+
+test('inter-register transfers book both legs and keep combined cash unchanged', () => {
+  const base = INITIAL_TRANSACTIONS[0];
+  const openingTc: Transaction = {
+    ...base, id: 'open_tc', register: 'ticket_counter', type: 'opening_balance',
+    sourceAccount: 'Opening Balance Equity', targetAccount: 'Ticket Counter Cash',
+    amount: 1000, status: 'posted',
+  };
+  const openingSm: Transaction = {
+    ...base, id: 'open_sm', register: 'supermarket', type: 'opening_balance',
+    sourceAccount: 'Opening Balance Equity', targetAccount: 'Supermarket Cash',
+    amount: 500, status: 'posted',
+  };
+  // TC -> SM petty cash as posted by Counter Sales (register = source)
+  const tcToSm: Transaction = {
+    ...base, id: 'tr1', register: 'ticket_counter', type: 'transfer',
+    sourceAccount: 'Ticket Counter Cash', targetAccount: 'Supermarket Cash',
+    amount: 200, status: 'posted',
+  };
+  let bal = calculateBalances([openingTc, openingSm, tcToSm]);
+  assert.equal(bal.ticketCounterCash, 800);
+  assert.equal(bal.supermarketCash, 700);
+  assert.equal(bal.combinedCash, 1500);
+
+  // Reverse direction SM -> TC
+  const smToTc: Transaction = {
+    ...base, id: 'tr2', register: 'supermarket', type: 'transfer',
+    sourceAccount: 'Supermarket Cash', targetAccount: 'Ticket Counter Cash',
+    amount: 300, status: 'posted',
+  };
+  bal = calculateBalances([openingTc, openingSm, tcToSm, smToTc]);
+  assert.equal(bal.ticketCounterCash, 1100);
+  assert.equal(bal.supermarketCash, 400);
+  assert.equal(bal.combinedCash, 1500);
+
+  // Legacy record without informative account names: register = source,
+  // other cash register = destination (history interpreted, not rewritten).
+  const legacy: Transaction = {
+    ...base, id: 'tr3', register: 'ticket_counter', type: 'transfer',
+    sourceAccount: 'Cash', targetAccount: 'Cash', amount: 100, status: 'posted',
+  };
+  assert.deepEqual(resolveTransferRegisters(legacy), {
+    source: 'ticket_counter',
+    destination: 'supermarket',
+  });
+  bal = calculateBalances([openingTc, openingSm, legacy]);
+  assert.equal(bal.combinedCash, 1500);
+  assert.equal(bal.supermarketCash, 600);
+});
+
+test('card swipe charge is deducted from net sales, never added, and not from cash handover', () => {
+  const entry = computeSingleCounterEntry({
+    counter: 'supermarket',
+    cashSale: 1000,
+    cardSale: 2000,
+    cardChargeRate: 2,
+    entryFee: 100,
+    guideCommission: 50,
+    emergencyFund: 0,
+    pettyCashTicketToSupermarket: 0,
+  });
+  assert.equal(entry.cardCharge, 40);
+  assert.equal(entry.grossTotal, 3000);
+  // Net = 3000 - 40 swipe - 100 entry - 50 guide
+  assert.equal(entry.netCounterSales, 2810);
+  // Cash handover is cash only: 1000 - 100 - 50 (swipe is not cash)
+  assert.equal(entry.cashHandoverTotal, 850);
+
+  // No rate configured (default 0): legacy behaviour, no invented deduction.
+  const noRate = computeSingleCounterEntry({
+    counter: 'juice',
+    cashSale: 100,
+    cardSale: 900,
+    guideCommission: 0,
+    emergencyFund: 0,
+  });
+  assert.equal(noRate.cardChargeRate, 0);
+  assert.equal(noRate.cardCharge, 0);
+
+  // 50% counter: swipe deducted in net; staff share base unchanged (gross).
+  const juice = computeSingleCounterEntry({
+    counter: 'juice',
+    cashSale: 100,
+    cardSale: 900,
+    cardChargeRate: 2,
+    guideCommission: 0,
+    emergencyFund: 0,
+  });
+  assert.equal(juice.cardCharge, 18);
+  assert.equal(juice.staffCommission, 500);
+  assert.equal(juice.netCounterSales, 482);
+
+  const summary = summarizeCounterSales([
+    { id: 'cs1', date: '2026-12-20', notes: '', ...entry },
+  ]);
+  assert.equal(summary.cardCharge, 40);
+  assert.equal(summary.totalDeductions, 190);
+});
+
+test('fetchAllPages returns the complete set across pages and refuses silent truncation', async () => {
+  const total = 2501; // one past the old limit(2500)
+  const fetchPage = async (cursor: number | null, pageSize: number) => {
+    const start = cursor ?? 0;
+    const items = Array.from(
+      { length: Math.max(0, Math.min(pageSize, total - start)) },
+      (_, i) => start + i
+    );
+    return { items, nextCursor: items.length > 0 ? start + items.length : null };
+  };
+  const all = await fetchAllPages(fetchPage, 1000);
+  assert.equal(all.length, total);
+  assert.equal(all[total - 1], total - 1);
+
+  // Exact multiple of page size terminates on the empty page.
+  const exact = await fetchAllPages(async (cursor: number | null, pageSize: number) => {
+    const start = cursor ?? 0;
+    const items = Array.from(
+      { length: Math.max(0, Math.min(pageSize, 2000 - start)) },
+      (_, i) => start + i
+    );
+    return { items, nextCursor: items.length > 0 ? start + items.length : null };
+  }, 1000);
+  assert.equal(exact.length, 2000);
+
+  // Broken cursor that never ends: throw, do not truncate silently.
+  await assert.rejects(
+    fetchAllPages(async (_cursor: number | null, pageSize: number) => ({
+      items: Array.from({ length: pageSize }, () => 1),
+      nextCursor: 1,
+    }), 10, 5)
+  );
+});
