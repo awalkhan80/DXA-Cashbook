@@ -52,6 +52,17 @@ import {
   matchesAmountQuery,
 } from '../src/utils/accountingEngine';
 import {
+  buildTransactionsCsv,
+  classifyReportFlow,
+  computeComprehensiveReport,
+  computeDataQualityExceptions,
+  computePayrollAndAdvanceReport,
+  computeProfitAndLossReport,
+  computeSupplierReport,
+  computeVatReport,
+  getReportDatePresetRange,
+} from '../src/utils/reportingEngine';
+import {
   buildMasterSheetCreatePayload,
   buildMasterSheetUpdatePatch,
   buildTransactionPayloadFromDraft,
@@ -1441,6 +1452,275 @@ test('matchesAmountQuery and filterAndSummarizeCashFlow filter by exact, range, 
   assert.ok(rangeRes.filteredTransactions.length >= 2);
   assert.ok(rangeRes.filteredTransactions.every((t) => t.amount >= 950 && t.amount <= 1000));
 });
+
+test('computeComprehensiveReport matches calculateBalances and excludes non-cash advance entries from cash outflows', () => {
+  const balances = calculateBalances(INITIAL_TRANSACTIONS);
+  const tcReport = computeComprehensiveReport(INITIAL_TRANSACTIONS, {
+    register: 'ticket_counter',
+  });
+  assert.equal(tcReport.totals.net, Math.round(balances.ticketCounterCash * 100) / 100);
+
+  const trackAdv: Transaction = {
+    ...buildGiveAdvancePayload({
+      date: '2026-12-12',
+      register: 'ticket_counter',
+      amount: 750,
+      staffName: 'Noman Khan',
+      trackOnly: true,
+    }),
+    id: 'rep_track_1',
+    timestamp: '2026-12-12T09:00:00Z',
+    status: 'posted',
+    journalEntries: [],
+  };
+  const cashAdv: Transaction = {
+    ...buildGiveAdvancePayload({
+      date: '2026-12-12',
+      register: 'ticket_counter',
+      amount: 500,
+      staffName: 'Noman Khan',
+      trackOnly: false,
+    }),
+    id: 'rep_cash_1',
+    timestamp: '2026-12-12T09:05:00Z',
+    status: 'posted',
+    journalEntries: [],
+  };
+  const settledBill: Transaction = {
+    ...buildBillAgainstAdvancePayload({
+      date: '2026-12-13',
+      amount: 200,
+      category: 'Vehicle Maintenance',
+      description: 'Fuel bill against advance',
+      advanceTransactionId: 'rep_cash_1',
+      staffName: 'Noman Khan',
+    }),
+    id: 'rep_bill_1',
+    timestamp: '2026-12-13T10:00:00Z',
+    status: 'posted',
+    journalEntries: [],
+  };
+  const receipt: Transaction = {
+    id: 'rep_rec_1',
+    date: '2026-12-12',
+    timestamp: '2026-12-12T08:00:00Z',
+    register: 'ticket_counter',
+    type: 'counter_collection',
+    category: 'Ticket Counter Sales',
+    description: 'Daily sales',
+    sourceAccount: 'Counter Cash',
+    targetAccount: 'Ticket Counter Cash',
+    amount: 1000,
+    vatStatus: 'no_vat',
+    vatPercentage: 0,
+    vatAmount: 0,
+    totalPaid: 1000,
+    status: 'posted',
+    createdBy: 'test',
+    journalEntries: [],
+  };
+
+  const sample = [receipt, trackAdv, cashAdv, settledBill];
+  assert.equal(classifyReportFlow(trackAdv), 'track_only_advance');
+  assert.equal(classifyReportFlow(settledBill), 'bill_against_advance');
+  assert.equal(classifyReportFlow(cashAdv), 'payment');
+  assert.equal(classifyReportFlow(receipt), 'receipt');
+
+  const res = computeComprehensiveReport(sample);
+  assert.equal(res.totals.receipts, 1000);
+  assert.equal(res.totals.payments, 500);
+  assert.equal(res.totals.net, 500);
+  assert.equal(res.totals.settledBills, 200);
+  assert.equal(res.totals.trackOnlyAdvances, 750);
+  assert.equal(res.dailyRows.length, 2);
+  assert.equal(res.dailyRows[0].runningBalance, 500);
+  assert.equal(res.dailyRows[1].runningBalance, 500);
+
+  const staffFiltered = computeComprehensiveReport(sample, {
+    staffName: 'Noman Khan',
+    amountQuery: '200-500',
+  });
+  assert.equal(staffFiltered.filteredTransactions.length, 2);
+
+  const csv = buildTransactionsCsv([
+    receipt,
+    { ...settledBill, description: 'Fuel, "Shell" Station' },
+  ]);
+  const lines = csv.split('\r\n');
+  assert.equal(lines.length, 3);
+  assert.ok(lines[0].includes('Settled Bill (AED)'));
+  assert.ok(lines[1].includes(',1000.00,0.00,0.00,posted'));
+  assert.ok(lines[2].includes('"Fuel, ""Shell"" Station"'));
+  assert.ok(lines[2].includes(',0.00,0.00,200.00,posted'));
+});
+
+test('getReportDatePresetRange computes expected ranges from a reference date', () => {
+  const ref = new Date(2026, 11, 19); // 2026-12-19
+  assert.deepEqual(getReportDatePresetRange('all', ref), { startDate: '', endDate: '' });
+  assert.deepEqual(getReportDatePresetRange('today', ref), {
+    startDate: '2026-12-19',
+    endDate: '2026-12-19',
+  });
+  assert.deepEqual(getReportDatePresetRange('last_7_days', ref), {
+    startDate: '2026-12-13',
+    endDate: '2026-12-19',
+  });
+  assert.deepEqual(getReportDatePresetRange('this_month', ref), {
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+  });
+  assert.deepEqual(getReportDatePresetRange('last_month', ref), {
+    startDate: '2026-11-01',
+    endDate: '2026-11-30',
+  });
+});
+
+test('new report engines (P&L, VAT, Suppliers, Payroll vs Office Advances, Exceptions) compute accurate figures and respect filters', () => {
+  const mk = (overrides: Partial<Transaction>): Transaction => ({
+    id: overrides.id || 't_id',
+    date: overrides.date || '2026-12-10',
+    timestamp: overrides.timestamp || '2026-12-10T10:00:00Z',
+    register: overrides.register || 'ticket_counter',
+    type: overrides.type || 'expense',
+    sourceAccount: overrides.sourceAccount || 'Ticket Counter Cash',
+    targetAccount: overrides.targetAccount || 'Operating Expense',
+    category: overrides.category || 'Fuel & Maintenance',
+    subCategory: overrides.subCategory,
+    staffName: overrides.staffName,
+    supplierName: overrides.supplierName,
+    invoiceNumber: overrides.invoiceNumber,
+    description: overrides.description || 'Item',
+    amount: overrides.amount ?? 100,
+    vatStatus: overrides.vatStatus || 'no_vat',
+    vatPercentage: overrides.vatPercentage ?? 0,
+    vatAmount: overrides.vatAmount ?? 0,
+    totalPaid: overrides.totalPaid ?? overrides.amount ?? 100,
+    status: overrides.status || 'posted',
+    createdBy: 'test',
+    journalEntries: [],
+    advanceAction: overrides.advanceAction,
+    advanceTransactionId: overrides.advanceTransactionId,
+  });
+
+  const rev = mk({
+    id: 'r1',
+    date: '2026-12-10',
+    type: 'counter_collection',
+    category: 'Ticket Counter Sales',
+    amount: 2000,
+    totalPaid: 2000,
+  });
+  const dmg = mk({
+    id: 'r2',
+    date: '2026-12-11',
+    type: 'receipt',
+    category: 'Damage Charges Received',
+    staffName: 'Awal Khan', // flagged as exception
+    amount: 300,
+    totalPaid: 300,
+  });
+  const expVat = mk({
+    id: 'e1',
+    date: '2026-12-10',
+    category: 'Fuel & Maintenance',
+    supplierName: 'ADNOC',
+    vatStatus: 'included',
+    vatPercentage: 5,
+    vatAmount: 10,
+    amount: 210,
+    totalPaid: 210,
+    invoiceNumber: '', // missing invoice flag
+  });
+  const salary = mk({
+    id: 'p1',
+    date: '2026-12-12',
+    category: 'Staff Salary',
+    staffName: 'Sajid',
+    amount: 1500,
+    totalPaid: 1500,
+  });
+  const officeAdv = mk({
+    id: 'a1',
+    date: '2026-12-12',
+    category: 'Office Expense Advance',
+    advanceAction: 'advance_given',
+    staffName: 'Sajid',
+    amount: 400,
+    totalPaid: 400,
+  });
+  const settledBill = mk({
+    id: 'b1',
+    date: '2026-12-13',
+    register: 'general',
+    category: 'Vehicle Maintenance',
+    advanceAction: 'bill_against_advance',
+    advanceTransactionId: 'a1',
+    staffName: 'Sajid',
+    supplierName: 'ADNOC',
+    amount: 150,
+    totalPaid: 150,
+  });
+  const unlinkedBill = mk({
+    id: 'b2',
+    date: '2026-12-13',
+    register: 'general',
+    category: 'Vehicle Maintenance',
+    advanceAction: 'bill_against_advance',
+    amount: 50,
+    totalPaid: 50,
+  });
+
+  const all = [rev, dmg, expVat, salary, officeAdv, settledBill, unlinkedBill];
+
+  // P&L excludes advance issuance & counts revenue - operating expenses (direct + settled bills)
+  const pnl = computeProfitAndLossReport(all, { groupBy: 'monthly' });
+  assert.equal(pnl.totals.revenue, 2300);
+  assert.equal(pnl.totals.operatingExpenses, 210 + 1500 + 150 + 50);
+  assert.equal(pnl.totals.advancesIssuedExcluded, 400);
+  assert.equal(pnl.periodRows.length, 1);
+  assert.equal(pnl.periodRows[0].period, '2026-12');
+
+  const pnlNoDmg = computeProfitAndLossReport(all, { excludeDamageCharges: true });
+  assert.equal(pnlNoDmg.totals.revenue, 2000);
+
+  // VAT report flags missing invoice on included VAT expense
+  const vat = computeVatReport(all, { vatStatus: 'included' });
+  assert.equal(vat.transactions.length, 1);
+  assert.equal(vat.totals.vatAmount, 10);
+  assert.equal(vat.totals.missingInvoiceCount, 1);
+
+  // Supplier report aggregates ADNOC across direct & settled bill
+  const sup = computeSupplierReport(all, { minSpend: 100 });
+  const adnoc = sup.suppliers.find((s) => s.supplierName === 'ADNOC');
+  assert.ok(adnoc);
+  assert.equal(adnoc.totalSpend, 360);
+  assert.equal(adnoc.count, 2);
+
+  // Payroll vs Office Advances stays strictly separated
+  const pr = computePayrollAndAdvanceReport(all, [], [], { staffName: 'Sajid' });
+  assert.equal(pr.employees.length, 1);
+  assert.equal(pr.employees[0].payrollTotal, 1500);
+  assert.equal(pr.employees[0].officeAdvanceIssued, 400);
+  assert.equal(pr.employees[0].officeAdvanceBillsSettled, 150);
+  assert.equal(pr.employees[0].officeAdvanceOpenBalance, 250);
+
+  // Exceptions report catches damage charge with staff, unlinked advance bill, and missing VAT invoice
+  const ex = computeDataQualityExceptions(all);
+  assert.equal(ex.counts.damage_with_staff, 1);
+  assert.equal(ex.counts.unlinked_advance_bill, 1);
+  assert.equal(ex.counts.missing_invoice_vat, 1);
+
+  // Extended filters on ComprehensiveReport work
+  const filtered = computeComprehensiveReport(all, {
+    supplierName: 'ADNOC',
+    vatStatus: 'included',
+    invoiceFilter: 'missing_invoice',
+  });
+  assert.equal(filtered.filteredTransactions.length, 1);
+  assert.equal(filtered.filteredTransactions[0].id, 'e1');
+});
+
+
 
 
 

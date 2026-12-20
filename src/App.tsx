@@ -15,6 +15,7 @@ import { CashbookView } from './components/CashbookView';
 import { BankCollectionsView } from './components/BankCollectionsView';
 import { BankPaymentsView } from './components/BankPaymentsView';
 import { VatExpensesView } from './components/VatExpensesView';
+import { AdditionalReportsView, ExtraReportId } from './components/AdditionalReportsView';
 import { CombinedExpenseReportView } from './components/CombinedExpenseReportView';
 import { ComprehensiveReportView } from './components/ComprehensiveReportView';
 import { ReconciliationView, ReconciliationApprovalPayload } from './components/ReconciliationView';
@@ -1623,12 +1624,39 @@ export default function App() {
         )}
 
         {activeTab === 'comprehensive_report' && (
-          <ComprehensiveReportView transactions={transactions} />
+          <ComprehensiveReportView
+            transactions={transactions}
+            staffMembers={staffMembers}
+            staffExpenseAdvances={staffExpenseAdvances}
+            onSelectReport={setActiveTab}
+            onOpenEditModal={(tx) => {
+              setEditingTransaction(tx);
+              setAddModalMode('single');
+              setIsAddModalOpen(true);
+            }}
+          />
         )}
 
         {activeTab === 'combined_expenses' && (
           <CombinedExpenseReportView
             transactions={transactions}
+            staffMembers={staffMembers}
+            staffExpenseAdvances={staffExpenseAdvances}
+            onSelectReport={setActiveTab}
+            onOpenEditModal={(tx) => {
+              setEditingTransaction(tx);
+              setAddModalMode('single');
+              setIsAddModalOpen(true);
+            }}
+          />
+        )}
+
+        {activeTab.startsWith('report_') && (
+          <AdditionalReportsView
+            activeReport={activeTab.replace('report_', '') as ExtraReportId}
+            onSelectReport={setActiveTab}
+            transactions={transactions}
+            counterSales={counterSales}
             staffMembers={staffMembers}
             staffExpenseAdvances={staffExpenseAdvances}
             onOpenEditModal={(tx) => {
