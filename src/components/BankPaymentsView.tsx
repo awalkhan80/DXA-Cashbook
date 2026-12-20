@@ -64,6 +64,52 @@ function fileToBase64DataUrl(file: File): Promise<string> {
   });
 }
 
+async function compressImageForUpload(
+  file: File
+): Promise<{ dataUrl: string; mimeType: string }> {
+  const originalUrl = await fileToBase64DataUrl(file);
+  // Skip compression if already compact (under 900 KB) and supported
+  const origMime = (file.type || 'image/png').toLowerCase();
+  if (
+    file.size <= 900 * 1024 &&
+    (origMime === 'image/png' || origMime === 'image/jpeg' || origMime === 'image/webp')
+  ) {
+    return { dataUrl: originalUrl, mimeType: origMime };
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const MAX_DIM = 1600;
+        let { width, height } = img;
+        if (width > MAX_DIM || height > MAX_DIM) {
+          const scale = Math.min(MAX_DIM / width, MAX_DIM / height);
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ dataUrl: originalUrl, mimeType: origMime });
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.85);
+        resolve({ dataUrl: compressedUrl, mimeType: 'image/jpeg' });
+      } catch {
+        resolve({ dataUrl: originalUrl, mimeType: origMime });
+      }
+    };
+    img.onerror = () => resolve({ dataUrl: originalUrl, mimeType: origMime });
+    img.src = originalUrl;
+  });
+}
+
 export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
   transactions,
   onSaveBankPaymentBatch,
@@ -252,7 +298,7 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
     setIsExtractingImage(true);
 
     try {
-      const dataUrl = await fileToBase64DataUrl(file);
+      const { dataUrl, mimeType } = await compressImageForUpload(file);
       setImagePreviewUrl(dataUrl);
 
       const response = await fetch('/api/extract-bank-payments', {
@@ -264,17 +310,39 @@ export const BankPaymentsView: React.FC<BankPaymentsViewProps> = ({
         },
         body: JSON.stringify({
           imageBase64: dataUrl,
-          mimeType: file.type || 'image/png',
+          mimeType,
           fileName: file.name,
         }),
       });
 
-      const payload = (await response.json()) as {
+      const rawText = await response.text();
+      let payload: {
         error?: string;
         bankAccount?: string;
         summaryNote?: string;
         rows?: BankImageRowInput[];
-      };
+      } = {};
+
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText);
+        } catch {
+          const snippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+          if (response.status === 413) {
+            throw new Error(
+              'The uploaded screenshot is too large for the server. Please crop or resize it and try again.'
+            );
+          }
+          if (response.status === 504 || response.status === 408) {
+            throw new Error(
+              'The server timed out while reading the screenshot. Please try a smaller or cropped image.'
+            );
+          }
+          throw new Error(
+            `Server returned an unexpected response (${response.status}): ${snippet || 'Please try again in a moment.'}`
+          );
+        }
+      }
 
       if (!response.ok) {
         throw new Error(payload.error || `Image extraction failed (${response.status}).`);

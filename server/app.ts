@@ -1,5 +1,5 @@
 import express, { NextFunction, Request, Response } from 'express';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 export interface ExtractedBankPaymentRow {
   date: string;
@@ -48,10 +48,54 @@ function toSafeNumber(val: unknown): number {
   return Math.round(n * 100) / 100;
 }
 
+function formatUpstreamError(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  let message = raw || 'Failed to extract bank payments from image.';
+  let status = 500;
+
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: { code?: number; message?: string; status?: string };
+    };
+    if (parsed?.error?.message) {
+      message = parsed.error.message;
+      const code = Number(parsed.error.code);
+      if (code >= 400 && code < 600) {
+        status = code;
+      }
+    }
+  } catch {
+    if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED')) {
+      status = 403;
+    } else if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+      status = 429;
+    } else if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
+      status = 503;
+    } else if (raw.includes('504') || raw.includes('DEADLINE_EXCEEDED') || raw.includes('timeout')) {
+      status = 504;
+    } else if (raw.includes('INVALID_ARGUMENT') || raw.includes('400')) {
+      status = 400;
+    }
+  }
+
+  return { status, message };
+}
+
+function stripJsonFences(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.startsWith('```')) {
+    return trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+  }
+  return trimmed;
+}
+
 export function createCashbookApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -128,73 +172,77 @@ export function createCashbookApp() {
         '- Identify bankAccount if visible (e.g. ADCB, Emirates NBD, Mashreq, Wio Business, Main Bank Account).',
       ].join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: normalizedMime,
-                data: cleanBase64,
-              },
-            },
-            { text: prompt },
-          ],
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'You are a meticulous UAE corporate bookkeeper for Desert Extreme Adventure. Extract structured bank payment entries strictly from what is visible in the image. Never invent amounts.',
+        input: [
+          {
+            type: 'image',
+            mime_type: normalizedMime as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif',
+            data: cleanBase64,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        generation_config: {
+          thinking_level: 'minimal',
         },
-        config: {
-          systemInstruction:
-            'You are a meticulous UAE corporate bookkeeper for Desert Extreme Adventure. Extract structured bank payment entries strictly from what is visible in the image. Never invent amounts.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
             properties: {
               bankAccount: {
-                type: Type.STRING,
+                type: 'string',
                 description: 'Detected bank name or account label if shown, else "Company Bank Account".',
               },
               summaryNote: {
-                type: Type.STRING,
+                type: 'string',
                 description: 'Brief 1-sentence summary of what document/statement was read.',
               },
               rows: {
-                type: Type.ARRAY,
+                type: 'array',
                 items: {
-                  type: Type.OBJECT,
+                  type: 'object',
                   properties: {
                     date: {
-                      type: Type.STRING,
+                      type: 'string',
                       description: 'Payment date formatted as YYYY-MM-DD.',
                     },
                     payee: {
-                      type: Type.STRING,
+                      type: 'string',
                       description: 'Beneficiary, supplier, or recipient name.',
                     },
                     reference: {
-                      type: Type.STRING,
+                      type: 'string',
                       description: 'Transaction reference, UTR, or cheque number if present.',
                     },
                     paymentMethod: {
-                      type: Type.STRING,
+                      type: 'string',
                       description: 'Payment method e.g. Bank Transfer, WPS, Cheque, Online Card.',
                     },
                     category: {
-                      type: Type.STRING,
+                      type: 'string',
                       description: 'Accounting expense category.',
                     },
                     description: {
-                      type: Type.STRING,
+                      type: 'string',
                       description: 'Clear payment narration / particulars.',
                     },
                     vatAmount: {
-                      type: Type.NUMBER,
+                      type: 'number',
                       description: 'VAT amount in AED if stated, else 0.',
                     },
                     amount: {
-                      type: Type.NUMBER,
+                      type: 'number',
                       description: 'Positive payment amount in AED.',
                     },
                     confidenceNote: {
-                      type: Type.STRING,
+                      type: 'string',
                       description: 'Optional note if any text was blurry or assumed.',
                     },
                   },
@@ -205,9 +253,10 @@ export function createCashbookApp() {
             required: ['rows'],
           },
         },
+        store: false,
       });
 
-      const rawText = (response.text ?? '{}').trim();
+      const rawText = stripJsonFences(interaction.output_text ?? '{}');
       let parsed: {
         bankAccount?: string;
         summaryNote?: string;
@@ -248,11 +297,35 @@ export function createCashbookApp() {
         rows,
       });
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Failed to extract bank payments from image.';
+      const { status, message } = formatUpstreamError(err);
       console.error('Error in /api/extract-bank-payments:', err);
-      res.status(500).json({ error: message });
+      res.status(status).json({ error: message });
     }
+  });
+
+  // Always return JSON for Express body-parser / unexpected API errors
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (!req.path?.startsWith('/api/')) {
+      next(err);
+      return;
+    }
+    const maybeErr = err as { type?: string; status?: number; message?: string };
+    if (maybeErr?.type === 'entity.too.large' || maybeErr?.status === 413) {
+      res.status(413).json({
+        error: 'The uploaded screenshot is too large. Please try a smaller or cropped image.',
+      });
+      return;
+    }
+    if (maybeErr?.type === 'entity.parse.failed') {
+      res.status(400).json({
+        error: 'Invalid request body sent to server.',
+      });
+      return;
+    }
+    console.error('Unhandled API error:', err);
+    res.status(maybeErr?.status && maybeErr.status >= 400 ? maybeErr.status : 500).json({
+      error: maybeErr?.message || 'Unexpected server error occurred.',
+    });
   });
 
   return app;
