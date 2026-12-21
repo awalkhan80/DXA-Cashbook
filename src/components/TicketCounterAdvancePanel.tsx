@@ -29,6 +29,7 @@ import {
   Loader2,
   Plus,
   RotateCcw,
+  Search,
   Ticket,
   Trash2,
   X,
@@ -96,12 +97,61 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
     [ticketAdvances]
   );
 
+  const [advSearch, setAdvSearch] = useState('');
+  const [advDateFrom, setAdvDateFrom] = useState('');
+  const [advDateTo, setAdvDateTo] = useState('');
+  const [advStaffFilter, setAdvStaffFilter] = useState('all');
+  const [advStatusFilter, setAdvStatusFilter] = useState<'all' | 'open' | 'partially_settled' | 'settled'>('all');
+
+  const advStaffOptions = useMemo(
+    () =>
+      Array.from(new Set(ticketAdvances.map((a) => a.staffName.trim()).filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b)
+      ),
+    [ticketAdvances]
+  );
+
+  const hasAdvFilters =
+    Boolean(advSearch.trim()) ||
+    Boolean(advDateFrom) ||
+    Boolean(advDateTo) ||
+    advStaffFilter !== 'all' ||
+    advStatusFilter !== 'all';
+
+  const resetAdvFilters = () => {
+    setAdvSearch('');
+    setAdvDateFrom('');
+    setAdvDateTo('');
+    setAdvStaffFilter('all');
+    setAdvStatusFilter('all');
+  };
+
+  const filteredTicketAdvances = useMemo(() => {
+    const q = advSearch.trim().toLowerCase().replace(/,/g, '');
+    return ticketAdvances.filter((adv) => {
+      if (advDateFrom && adv.tx.date < advDateFrom) return false;
+      if (advDateTo && adv.tx.date > advDateTo) return false;
+      if (
+        advStaffFilter !== 'all' &&
+        adv.staffName.trim().toLowerCase() !== advStaffFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (advStatusFilter !== 'all' && adv.status !== advStatusFilter) return false;
+      if (q) {
+        const hay = `${adv.id} ${adv.tx.date} ${adv.staffName} ${adv.subCategory} ${adv.billSubCategories.join(' ')} ${adv.tx.description || ''} ${adv.advanceAmount} ${adv.remainingBalance}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [ticketAdvances, advSearch, advDateFrom, advDateTo, advStaffFilter, advStatusFilter]);
+
   const totals = useMemo(() => {
     let issued = 0;
     let bills = 0;
     let returned = 0;
     let remaining = 0;
-    for (const adv of ticketAdvances) {
+    for (const adv of filteredTicketAdvances) {
       issued += adv.advanceAmount;
       bills += adv.settledBills;
       returned += adv.cashReturned;
@@ -113,7 +163,7 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
       returned: Math.round(returned * 100) / 100,
       remaining: Math.round(remaining * 100) / 100,
     };
-  }, [ticketAdvances]);
+  }, [filteredTicketAdvances]);
 
   const employeeBalances = useMemo(() => {
     const map = new Map<
@@ -129,7 +179,7 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
         billCount: number;
       }
     >();
-    for (const adv of ticketAdvances) {
+    for (const adv of filteredTicketAdvances) {
       const key = adv.staffName.trim().toLowerCase();
       const existing = map.get(key) || {
         staffName: adv.staffName,
@@ -153,7 +203,7 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
       map.set(key, existing);
     }
     return Array.from(map.values()).sort((a, b) => b.remaining - a.remaining);
-  }, [ticketAdvances]);
+  }, [filteredTicketAdvances]);
 
   const billCategoryOptions = useMemo(
     () =>
@@ -854,6 +904,82 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
       {/* Summary & Per-Advance Table */}
       {ticketAdvances.length > 0 && (
         <>
+          <div className="flex flex-col lg:flex-row lg:items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs">
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Filter advances by ID, staff, sub-category, date..."
+                value={advSearch}
+                onChange={(e) => setAdvSearch(e.target.value)}
+                className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-white border border-slate-200 text-xs focus:outline-none focus:border-amber-500"
+              />
+              {advSearch && (
+                <button
+                  type="button"
+                  onClick={() => setAdvSearch('')}
+                  aria-label="Clear advance search"
+                  className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={advDateFrom}
+                onChange={(e) => setAdvDateFrom(e.target.value)}
+                aria-label="Advance from date"
+                className="px-2 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-mono text-slate-700 focus:outline-none focus:border-amber-500"
+              />
+              <span className="text-slate-400">to</span>
+              <input
+                type="date"
+                value={advDateTo}
+                onChange={(e) => setAdvDateTo(e.target.value)}
+                aria-label="Advance to date"
+                className="px-2 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-mono text-slate-700 focus:outline-none focus:border-amber-500"
+              />
+              <select
+                value={advStaffFilter}
+                onChange={(e) => setAdvStaffFilter(e.target.value)}
+                aria-label="Advance staff filter"
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-amber-500"
+              >
+                <option value="all">All Staff</option>
+                {advStaffOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+              <select
+                value={advStatusFilter}
+                onChange={(e) =>
+                  setAdvStatusFilter(e.target.value as 'all' | 'open' | 'partially_settled' | 'settled')
+                }
+                aria-label="Advance status filter"
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-amber-500"
+              >
+                <option value="all">All Status</option>
+                <option value="open">Open</option>
+                <option value="partially_settled">Partial</option>
+                <option value="settled">Settled</option>
+              </select>
+              {hasAdvFilters && (
+                <button
+                  type="button"
+                  onClick={resetAdvFilters}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 transition"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset
+                </button>
+              )}
+              <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                {filteredTicketAdvances.length}/{ticketAdvances.length}
+              </span>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
               <div className="text-[11px] font-medium text-slate-500">Paid from Ticket Counter</div>
@@ -984,7 +1110,14 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {ticketAdvances.map((adv) => (
+                {filteredTicketAdvances.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
+                      No office expense advances match the current filters.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredTicketAdvances.map((adv) => (
                   <tr key={adv.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-3 font-semibold text-slate-900">
                       <div>{adv.staffName}</div>
@@ -1180,7 +1313,8 @@ export const TicketCounterAdvancePanel: React.FC<TicketCounterAdvancePanelProps>
                       </div>
                     </td>
                   </tr>
-                ))}
+                ))
+                )}
               </tbody>
             </table>
           </div>

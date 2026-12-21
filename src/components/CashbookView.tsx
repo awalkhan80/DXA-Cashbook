@@ -6,9 +6,32 @@ import {
   Transaction,
 } from '../types/accounting';
 import { calculateBalances, findExistingDuplicateIds, matchesAmountQuery } from '../utils/accountingEngine';
-import { isAdvanceGivenTx, isBillAgainstAdvanceTx } from '../utils/staffExpenseAdvances';
+import {
+  isAdvanceGivenTx,
+  isAdvanceReturnedTx,
+  isBillAgainstAdvanceTx,
+  isTrackOnlyAdvanceTx,
+} from '../utils/staffExpenseAdvances';
+import { ReportDatePreset, getReportDatePresetRange } from '../utils/reportingEngine';
 import { TicketCounterAdvancePanel } from './TicketCounterAdvancePanel';
-import { Ticket, Store, PlusCircle, Search, History, RotateCcw, AlertCircle, AlertTriangle, Edit3, Database, Trash2, X, Table2 } from 'lucide-react';
+import {
+  Ticket,
+  Store,
+  PlusCircle,
+  Search,
+  History,
+  RotateCcw,
+  AlertCircle,
+  AlertTriangle,
+  Edit3,
+  Database,
+  Trash2,
+  X,
+  Table2,
+  Calendar,
+  SlidersHorizontal,
+  ArrowUpDown,
+} from 'lucide-react';
 
 interface CashbookViewProps {
   transactions: Transaction[];
@@ -51,6 +74,23 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [amountQuery, setAmountQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [datePreset, setDatePreset] = useState<ReportDatePreset>('all');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [exactDateOnly, setExactDateOnly] = useState(false);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [subCategoryFilter, setSubCategoryFilter] = useState('all');
+  const [staffFilter, setStaffFilter] = useState('all');
+  const [supplierFilter, setSupplierFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'posted' | 'reversed'>('all');
+  const [advanceFilter, setAdvanceFilter] = useState<
+    'all' | 'standard' | 'advance_given' | 'bill_against_advance' | 'advance_returned' | 'track_only'
+  >('all');
+  const [vatFilter, setVatFilter] = useState<'all' | 'included' | 'excluded' | 'no_vat' | 'unknown'>('all');
+  const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'has_invoice' | 'missing_invoice'>('all');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
+  const [onlyPendingSync, setOnlyPendingSync] = useState(false);
   const [selectedTxForJournal, setSelectedTxForJournal] = useState<Transaction | null>(null);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [txPendingDelete, setTxPendingDelete] = useState<Transaction | null>(null);
@@ -88,19 +128,234 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
 
   const registerTransactionsCount = registerScoped.length;
 
-  const filteredTransactions = registerScoped.filter(t => {
-    if (!t) return false;
-    if (onlyDuplicates && duplicateIds.size > 0 && !duplicateIds.has(t.id)) return false;
-    if (typeFilter !== 'all' && t.type !== typeFilter) return false;
-    if (amountQuery.trim() && !matchesAmountQuery(Number(t.amount) || 0, amountQuery)) return false;
-    if (searchTerm) {
-      const q = searchTerm.trim().toLowerCase().replace(/,/g, '');
-      const amtNum = Number(t.amount) || 0;
-      const hay = `${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${t.staffName || ''} ${t.supplierName || ''} ${amtNum} ${amtNum.toFixed(2)}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+  const isDamageChargesReceived = (t: Transaction) =>
+    String(t.category || '').trim().toLowerCase() === 'damage charges received';
+
+  const categoryOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(registerScoped.map((t) => String(t?.category || '').trim()).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b)),
+    [registerScoped]
+  );
+
+  const subCategoryOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          registerScoped
+            .filter((t) => categoryFilter === 'all' || t.category === categoryFilter)
+            .map((t) => String(t?.subCategory || '').trim())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b)),
+    [registerScoped, categoryFilter]
+  );
+
+  const staffOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          registerScoped
+            .filter((t) => t && !isDamageChargesReceived(t))
+            .map((t) => String(t.staffName || '').trim())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b)),
+    [registerScoped]
+  );
+
+  const supplierOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(registerScoped.map((t) => String(t?.supplierName || '').trim()).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b)),
+    [registerScoped]
+  );
+
+  const pendingSyncCount = useMemo(
+    () => registerScoped.filter((t) => t?.syncStatus === 'pending').length,
+    [registerScoped]
+  );
+
+  const applyDatePreset = (preset: ReportDatePreset) => {
+    setDatePreset(preset);
+    setExactDateOnly(false);
+    const range = getReportDatePresetRange(preset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+  };
+
+  const resetAllFilters = () => {
+    setSearchTerm('');
+    setAmountQuery('');
+    setTypeFilter('all');
+    setDatePreset('all');
+    setStartDate('');
+    setEndDate('');
+    setExactDateOnly(false);
+    setCategoryFilter('all');
+    setSubCategoryFilter('all');
+    setStaffFilter('all');
+    setSupplierFilter('all');
+    setStatusFilter('all');
+    setAdvanceFilter('all');
+    setVatFilter('all');
+    setInvoiceFilter('all');
+    setSortBy('date_desc');
+    setOnlyDuplicates(false);
+    setOnlyPendingSync(false);
+  };
+
+  const advancedFilterCount = [
+    categoryFilter !== 'all',
+    subCategoryFilter !== 'all',
+    staffFilter !== 'all',
+    supplierFilter !== 'all',
+    statusFilter !== 'all',
+    advanceFilter !== 'all',
+    vatFilter !== 'all',
+    invoiceFilter !== 'all',
+    sortBy !== 'date_desc',
+    onlyDuplicates,
+    onlyPendingSync,
+  ].filter(Boolean).length;
+
+  const hasAnyActiveFilter =
+    Boolean(searchTerm.trim()) ||
+    Boolean(amountQuery.trim()) ||
+    typeFilter !== 'all' ||
+    Boolean(startDate) ||
+    Boolean(endDate) ||
+    advancedFilterCount > 0;
+
+  const filteredTransactions = useMemo(() => {
+    const list = registerScoped.filter((t) => {
+      if (!t) return false;
+      if (onlyDuplicates && duplicateIds.size > 0 && !duplicateIds.has(t.id)) return false;
+      if (onlyPendingSync && t.syncStatus !== 'pending') return false;
+      if (typeFilter !== 'all' && t.type !== typeFilter) return false;
+      if (statusFilter !== 'all' && t.status !== statusFilter) return false;
+
+      if (exactDateOnly) {
+        if (startDate && t.date !== startDate) return false;
+      } else {
+        if (startDate && t.date < startDate) return false;
+        if (endDate && t.date > endDate) return false;
+      }
+
+      if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
+      if (
+        subCategoryFilter !== 'all' &&
+        String(t.subCategory || '').trim() !== subCategoryFilter
+      ) {
+        return false;
+      }
+      if (staffFilter !== 'all') {
+        if (isDamageChargesReceived(t)) return false;
+        if (String(t.staffName || '').trim().toLowerCase() !== staffFilter.toLowerCase()) {
+          return false;
+        }
+      }
+      if (
+        supplierFilter !== 'all' &&
+        String(t.supplierName || '').trim().toLowerCase() !== supplierFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (advanceFilter !== 'all') {
+        const isGiven = isAdvanceGivenTx(t);
+        const isBill = isBillAgainstAdvanceTx(t);
+        const isReturn = isAdvanceReturnedTx(t);
+        const isTrackOnly = isTrackOnlyAdvanceTx(t);
+        if (advanceFilter === 'standard' && (isGiven || isBill || isReturn)) return false;
+        if (advanceFilter === 'advance_given' && !isGiven) return false;
+        if (advanceFilter === 'bill_against_advance' && !isBill) return false;
+        if (advanceFilter === 'advance_returned' && !isReturn) return false;
+        if (advanceFilter === 'track_only' && !isTrackOnly) return false;
+      }
+      if (vatFilter !== 'all' && (t.vatStatus || 'unknown') !== vatFilter) return false;
+      if (invoiceFilter === 'has_invoice' && !String(t.invoiceNumber || '').trim()) return false;
+      if (invoiceFilter === 'missing_invoice' && String(t.invoiceNumber || '').trim()) return false;
+      if (amountQuery.trim() && !matchesAmountQuery(Number(t.amount) || 0, amountQuery)) return false;
+      if (searchTerm.trim()) {
+        const q = searchTerm.trim().toLowerCase().replace(/,/g, '');
+        const amtNum = Number(t.amount) || 0;
+        const staffPart = isDamageChargesReceived(t) ? '' : t.staffName || '';
+        const hay = `${t.date || ''} ${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${staffPart} ${t.supplierName || ''} ${t.invoiceNumber || ''} ${t.referenceId || ''} ${t.advanceTransactionId || ''} ${amtNum} ${amtNum.toFixed(2)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    list.sort((a, b) => {
+      if (sortBy === 'date_asc') {
+        return a.date.localeCompare(b.date) || (a.timestamp || '').localeCompare(b.timestamp || '');
+      }
+      if (sortBy === 'amount_desc') {
+        return (Number(b.amount) || 0) - (Number(a.amount) || 0);
+      }
+      if (sortBy === 'amount_asc') {
+        return (Number(a.amount) || 0) - (Number(b.amount) || 0);
+      }
+      return b.date.localeCompare(a.date) || (b.timestamp || '').localeCompare(a.timestamp || '');
+    });
+
+    return list;
+  }, [
+    registerScoped,
+    onlyDuplicates,
+    duplicateIds,
+    onlyPendingSync,
+    typeFilter,
+    statusFilter,
+    exactDateOnly,
+    startDate,
+    endDate,
+    categoryFilter,
+    subCategoryFilter,
+    staffFilter,
+    supplierFilter,
+    advanceFilter,
+    vatFilter,
+    invoiceFilter,
+    amountQuery,
+    searchTerm,
+    sortBy,
+  ]);
+
+  const filteredSummary = useMemo(() => {
+    let inflow = 0;
+    let outflow = 0;
+    let nonCashAdvCount = 0;
+    for (const t of filteredTransactions) {
+      if (!t || t.status !== 'posted') continue;
+      const amt = Number(t.amount) || 0;
+      const isBill = isBillAgainstAdvanceTx(t);
+      const isTrackOnly = isTrackOnlyAdvanceTx(t);
+      if (isBill || isTrackOnly) {
+        nonCashAdvCount += 1;
+        continue;
+      }
+      if (
+        t.type === 'receipt' ||
+        t.type === 'counter_collection' ||
+        t.type === 'bank_withdrawal' ||
+        t.type === 'opening_balance' ||
+        t.type === 'surplus'
+      ) {
+        inflow += amt;
+      } else if (t.type === 'expense' || t.type === 'shortage' || t.type === 'transfer') {
+        outflow += amt;
+      }
     }
-    return true;
-  });
+    return {
+      inflow: Math.round(inflow * 100) / 100,
+      outflow: Math.round(outflow * 100) / 100,
+      net: Math.round((inflow - outflow) * 100) / 100,
+      nonCashAdvCount,
+    };
+  }, [filteredTransactions]);
 
   const balances = calculateBalances(safeTransactions);
   const currentCash = register === 'ticket_counter'
@@ -210,14 +465,15 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
         </div>
       )}
 
-      {/* Filters & Search */}
-      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
-          <div className="relative w-full sm:w-80">
-            <Search className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+      {/* Filters & Date Search */}
+      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-sm space-y-3">
+        {/* Row 1: Search, Amount, Type, More Filters */}
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
             <input
               type="text"
-              placeholder="Search description, category, or amount..."
+              placeholder="Search description, category, staff, invoice #, or date (YYYY-MM-DD)..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-10 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
@@ -234,14 +490,14 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
             )}
           </div>
 
-          <div className="relative w-full sm:w-52">
+          <div className="relative w-full sm:w-48 shrink-0">
             <span className="absolute left-3 top-2.5 text-[11px] font-bold text-slate-400 pointer-events-none">
               AED
             </span>
             <input
               type="text"
               inputMode="decimal"
-              placeholder="Amount (e.g. 2200, 100-500)"
+              placeholder="Amount (2200, 100-500)"
               title="Filter by exact amount (2200), range (100-500), or comparison (>500, <200)"
               value={amountQuery}
               onChange={(e) => setAmountQuery(e.target.value)}
@@ -258,25 +514,337 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
               </button>
             )}
           </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              aria-label="Transaction type"
+              className="flex-1 lg:flex-none px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+            >
+              <option value="all">All Types</option>
+              <option value="receipt">Receipt / Sale</option>
+              <option value="expense">Expense</option>
+              <option value="bank_withdrawal">Bank Withdrawal</option>
+              <option value="counter_collection">Counter Collection</option>
+              <option value="transfer">Transfer</option>
+              <option value="opening_balance">Opening Balance</option>
+              <option value="shortage">Shortage</option>
+              <option value="surplus">Surplus</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setShowMoreFilters((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-semibold whitespace-nowrap transition ${
+                showMoreFilters || advancedFilterCount > 0
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>More Filters</span>
+              {advancedFilterCount > 0 && (
+                <span className="ml-0.5 font-mono text-[11px] tabular-nums text-emerald-300">
+                  ({advancedFilterCount})
+                </span>
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center space-x-2 w-full lg:w-auto">
-          <span className="text-xs text-slate-500 font-medium whitespace-nowrap">Type:</span>
-          <select
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            className="w-full lg:w-auto px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
-          >
-            <option value="all">All Types</option>
-            <option value="receipt">Receipt / Sale</option>
-            <option value="expense">Expense</option>
-            <option value="bank_withdrawal">Bank Withdrawal</option>
-            <option value="counter_collection">Counter Collection</option>
-            <option value="transfer">Transfer</option>
-            <option value="opening_balance">Opening Balance</option>
-            <option value="shortage">Shortage</option>
-            <option value="surplus">Surplus</option>
-          </select>
+        {/* Row 2: Date Search (Quick Presets + Exact Date / Range) */}
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 mr-1">
+              <Calendar className="w-3.5 h-3.5" /> Date:
+            </span>
+            {(
+              [
+                { id: 'all', label: 'All Dates' },
+                { id: 'today', label: 'Today' },
+                { id: 'last_7_days', label: 'Last 7 Days' },
+                { id: 'this_month', label: 'This Month' },
+                { id: 'last_month', label: 'Last Month' },
+              ] as Array<{ id: ReportDatePreset; label: string }>
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyDatePreset(preset.id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition whitespace-nowrap ${
+                  datePreset === preset.id && !exactDateOnly
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setDatePreset('all');
+                setExactDateOnly((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setEndDate('');
+                  }
+                  return next;
+                });
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition whitespace-nowrap ${
+                exactDateOnly
+                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Search one exact calendar date instead of a range"
+            >
+              Exact Date
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-slate-500">
+              <span className="font-medium whitespace-nowrap">
+                {exactDateOnly ? 'Date' : 'From'}
+              </span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => {
+                  setDatePreset('all');
+                  setStartDate(e.target.value);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-mono text-slate-800 focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+            {!exactDateOnly && (
+              <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                <span className="font-medium whitespace-nowrap">To</span>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => {
+                    setDatePreset('all');
+                    setEndDate(e.target.value);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-mono text-slate-800 focus:outline-none focus:border-emerald-500"
+                />
+              </label>
+            )}
+            {hasAnyActiveFilter && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" /> Reset Filters
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 3: Expandable More Filters Panel */}
+        {showMoreFilters && (
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Category</span>
+              <select
+                value={categoryFilter}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  setSubCategoryFilter('all');
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Categories</option>
+                {categoryOptions.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Sub-Category</span>
+              <select
+                value={subCategoryFilter}
+                onChange={(e) => setSubCategoryFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Sub-Categories</option>
+                {subCategoryOptions.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Staff Member</span>
+              <select
+                value={staffFilter}
+                onChange={(e) => setStaffFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Staff</option>
+                {staffOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Supplier / Payee</span>
+              <select
+                value={supplierFilter}
+                onChange={(e) => setSupplierFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Suppliers</option>
+                {supplierOptions.map((sup) => (
+                  <option key={sup} value={sup}>{sup}</option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Entry Status</span>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'all' | 'posted' | 'reversed')}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Statuses</option>
+                <option value="posted">Posted Only</option>
+                <option value="reversed">Reversed Only</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Advance Type</span>
+              <select
+                value={advanceFilter}
+                onChange={(e) =>
+                  setAdvanceFilter(
+                    e.target.value as
+                      | 'all'
+                      | 'standard'
+                      | 'advance_given'
+                      | 'bill_against_advance'
+                      | 'advance_returned'
+                      | 'track_only'
+                  )
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Entries</option>
+                <option value="standard">Standard (Non-Advance)</option>
+                <option value="advance_given">Office Advance Given</option>
+                <option value="bill_against_advance">Bill vs Advance</option>
+                <option value="advance_returned">Advance Returned</option>
+                <option value="track_only">Track Only (No Cash Deducted)</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">VAT Status</span>
+              <select
+                value={vatFilter}
+                onChange={(e) =>
+                  setVatFilter(e.target.value as 'all' | 'included' | 'excluded' | 'no_vat' | 'unknown')
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All VAT Statuses</option>
+                <option value="included">VAT Included</option>
+                <option value="excluded">VAT Excluded</option>
+                <option value="no_vat">No VAT</option>
+                <option value="unknown">Unknown / Unclassified</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Invoice #</span>
+              <select
+                value={invoiceFilter}
+                onChange={(e) =>
+                  setInvoiceFilter(e.target.value as 'all' | 'has_invoice' | 'missing_invoice')
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">Any Invoice</option>
+                <option value="has_invoice">Has Invoice #</option>
+                <option value="missing_invoice">Missing Invoice #</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 inline-flex items-center gap-1">
+                <ArrowUpDown className="w-3 h-3" /> Sort Order
+              </span>
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(e.target.value as 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc')
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="date_desc">Date: Newest First</option>
+                <option value="date_asc">Date: Oldest First</option>
+                <option value="amount_desc">Amount: Highest First</option>
+                <option value="amount_asc">Amount: Lowest First</option>
+              </select>
+            </label>
+
+            <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-end gap-4 pb-1.5">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={onlyDuplicates}
+                  onChange={(e) => setOnlyDuplicates(e.target.checked)}
+                  className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                />
+                <span>Duplicates Only ({duplicateIds.size})</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={onlyPendingSync}
+                  onChange={(e) => setOnlyPendingSync(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>Pending Sync Only ({pendingSyncCount})</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Row 4: Live Filtered Summary Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 text-xs">
+          <div className="text-slate-500 tabular-nums">
+            Showing <span className="font-bold text-slate-900">{filteredTransactions.length}</span> of{' '}
+            <span className="font-semibold text-slate-700">{registerScoped.length}</span> entries
+            {filteredSummary.nonCashAdvCount > 0 && (
+              <span className="ml-2 text-[11px] text-slate-400">
+                · {filteredSummary.nonCashAdvCount} non-cash adv/bill excluded from cash outflow
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums">
+            <span className="text-emerald-700">
+              <span className="font-sans text-[11px] text-slate-500 mr-1">In:</span>
+              AED {filteredSummary.inflow.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            </span>
+            <span className="text-rose-700">
+              <span className="font-sans text-[11px] text-slate-500 mr-1">Out:</span>
+              AED {filteredSummary.outflow.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            </span>
+            <span className={filteredSummary.net < 0 ? 'font-bold text-rose-700' : 'font-bold text-slate-900'}>
+              <span className="font-sans font-normal text-[11px] text-slate-500 mr-1">Net:</span>
+              AED {filteredSummary.net.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            </span>
+          </div>
         </div>
       </div>
 
