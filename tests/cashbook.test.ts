@@ -83,6 +83,14 @@ import {
   removePendingOperation,
   saveVerifiedDeviceCache,
 } from '../src/services/offlineQueue';
+import * as XLSX from 'xlsx';
+import {
+  buildBackupExcelWorkbook,
+  buildBackupPayload,
+  computeBackupDiff,
+  parseAndValidateBackupJson,
+  parseBackupFromExcelArrayBuffer,
+} from '../src/utils/backupRestore';
 import { Transaction } from '../src/types/accounting';
 
 let server: http.Server;
@@ -1847,9 +1855,186 @@ test('computePayrollAndAdvanceReport returns complete staff-filtered data and ex
   assert.equal(amtFiltered.otherStaffTransactions.length, 0);
 });
 
+test('28. backup module round-trips JSON and 6-sheet Excel backups and strips staffName from Damage Charges Received', () => {
+  const txPosted: Transaction = {
+    id: 'bk_tx_posted',
+    date: '2026-12-20',
+    timestamp: '2026-12-20T10:00:00.000Z',
+    register: 'ticket_counter',
+    type: 'expense',
+    sourceAccount: 'Ticket Counter Cash',
+    targetAccount: 'Fuel',
+    description: 'Fuel refill',
+    category: 'Fuel',
+    subCategory: 'Buggy Fuel',
+    amount: 320,
+    vatStatus: 'included',
+    vatPercentage: 5,
+    vatAmount: 15.24,
+    totalPaid: 320,
+    status: 'posted',
+    journalEntries: [
+      {
+        debitAccount: 'Fuel',
+        creditAccount: 'Ticket Counter Cash',
+        amount: 320,
+      },
+    ],
+    createdBy: 'Tester',
+    updatedAt: '2026-12-20T10:00:00.000Z',
+    history: [],
+  };
 
+  const txReversed: Transaction = {
+    ...txPosted,
+    id: 'bk_tx_reversed',
+    description: 'Mistaken duplicate fuel',
+    amount: 100,
+    status: 'reversed',
+  };
 
+  const txDamageWithBadStaff: Transaction = {
+    ...txPosted,
+    id: 'bk_tx_damage',
+    type: 'counter_collection',
+    description: 'Damage Charges Received entry',
+    category: 'Damage Charges Received',
+    subCategory: 'Damage Charges Received',
+    staffName: 'Noman Khan',
+    amount: 950,
+    status: 'posted',
+  };
 
+  const counterSales = [
+    {
+      id: 'bk_cs_1',
+      date: '2026-12-20',
+      counter: 'supermarket' as const,
+      cashSale: 1000,
+      cardSale: 500,
+      entryFee: 100,
+      dailyWages: 50,
+      supermarket: 1500,
+      photo: 0,
+      cafe: 0,
+      juice: 0,
+      popCorn: 0,
+      iceCream: 0,
+      grossTotal: 1500,
+      guideCommission: 0,
+      staffCommissionRate: 0,
+      staffCommission: 0,
+      emergencyFund: 0,
+      pettyCashTicketToSupermarket: 200,
+      netCounterSales: 1500,
+      cashHandoverTotal: 1250,
+      notes: 'Evening close',
+    },
+  ];
 
+  const staffMembers = [
+    {
+      id: 'bk_staff_1',
+      name: 'Sajid',
+      designation: 'Manager',
+      monthlySalary: 5000,
+      active: true,
+    },
+  ];
 
+  const chartAccounts = [
+    {
+      id: 'bk_acc_1',
+      name: 'Custom Maintenance',
+      type: 'expense' as const,
+      active: true,
+    },
+  ];
 
+  const staffExpenseAdvances = [
+    {
+      id: 'bk_adv_1',
+      date: '2026-12-20',
+      staffName: 'Sajid',
+      register: 'ticket_counter' as const,
+      sourceAccount: 'Ticket Counter Cash',
+      amount: 1000,
+      settledBillsAmount: 250,
+      returnedCashAmount: 0,
+      remainingBalance: 750,
+      status: 'partially_settled' as const,
+      purpose: 'Site spares',
+      linkedTransactionId: 'bk_tx_posted',
+      createdBy: 'Tester',
+    },
+  ];
+
+  const payload = buildBackupPayload(
+    {
+      transactions: [txPosted, txReversed, txDamageWithBadStaff],
+      counterSales,
+      staffMembers,
+      chartAccounts,
+      staffExpenseAdvances,
+    },
+    'Tester'
+  );
+
+  assert.equal(payload.summary.transactions, 3);
+  assert.equal(payload.summary.postedTransactions, 2);
+  assert.equal(payload.summary.reversedTransactions, 1);
+  assert.equal(payload.summary.counterSales, 1);
+  assert.equal(payload.summary.staffMembers, 1);
+  assert.equal(payload.summary.chartAccounts, 1);
+  assert.equal(payload.summary.staffExpenseAdvances, 1);
+
+  // JSON round-trip
+  const jsonParsed = parseAndValidateBackupJson(JSON.stringify(payload));
+  assert.equal(jsonParsed.format, 'json');
+  assert.equal(jsonParsed.payload.data.transactions.length, 3);
+  assert.equal(jsonParsed.payload.data.counterSales.length, 1);
+  assert.equal(jsonParsed.payload.data.staffMembers.length, 1);
+  assert.equal(jsonParsed.payload.data.chartAccounts.length, 1);
+  assert.equal(jsonParsed.payload.data.staffExpenseAdvances.length, 1);
+  const jsonDamage = jsonParsed.payload.data.transactions.find((t) => t.id === 'bk_tx_damage');
+  assert.ok(jsonDamage);
+  assert.equal(jsonDamage.staffName, undefined);
+
+  // 6-sheet Excel round-trip
+  const wb = buildBackupExcelWorkbook(payload);
+  assert.equal(wb.SheetNames.length, 6);
+  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const excelParsed = parseBackupFromExcelArrayBuffer(buf);
+  assert.equal(excelParsed.format, 'excel');
+  assert.equal(excelParsed.payload.data.transactions.length, 3);
+  assert.equal(excelParsed.payload.data.counterSales.length, 1);
+  assert.equal(excelParsed.payload.data.staffMembers.length, 1);
+  assert.equal(excelParsed.payload.data.chartAccounts.length, 1);
+  assert.equal(excelParsed.payload.data.staffExpenseAdvances.length, 1);
+  const excelReversed = excelParsed.payload.data.transactions.find((t) => t.id === 'bk_tx_reversed');
+  assert.ok(excelReversed);
+  assert.equal(excelReversed.status, 'reversed');
+  const excelDamage = excelParsed.payload.data.transactions.find((t) => t.id === 'bk_tx_damage');
+  assert.ok(excelDamage);
+  assert.equal(excelDamage.staffName, undefined);
+
+  // Diff calculation
+  const diff = computeBackupDiff(
+    {
+      transactions: [txPosted],
+      counterSales: [],
+      staffMembers,
+      chartAccounts: [],
+      staffExpenseAdvances: [],
+    },
+    excelParsed.payload.data
+  );
+  assert.equal(diff.transactions.incoming, 3);
+  assert.equal(diff.transactions.existingCount, 1);
+  assert.equal(diff.transactions.newCount, 2);
+  assert.equal(diff.counterSales.newCount, 1);
+  assert.equal(diff.staffMembers.existingCount, 1);
+  assert.equal(diff.staffMembers.newCount, 0);
+  assert.equal(diff.chartAccounts.newCount, 1);
+  assert.equal(diff.staffExpenseAdvances.newCount, 1);
+});

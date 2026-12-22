@@ -36,6 +36,7 @@ import {
   VatStatus,
 } from '../types/accounting';
 import { calculateBalances, generateJournalEntries } from '../utils/accountingEngine';
+import type { BackupModuleSelection, BackupPayloadV1 } from '../utils/backupRestore';
 import {
   buildStaffExpenseAdvanceRecord,
   isAdvanceGivenTx,
@@ -1828,6 +1829,235 @@ async function syncStaffExpenseAdvanceForTx(
   }
 }
 
+export async function batchReverseTransactionsInFirestore(
+  uid: string,
+  ids: string[],
+  reasonLabel = 'Batch reversed'
+): Promise<number> {
+  if (!ids || ids.length === 0) return 0;
+  await ensureUserAccountDoc(uid);
+  const allRows = await fetchAllUserTransactions(uid);
+  const byId = new Map(allRows.map((t) => [t.id, t]));
+  const targets = Array.from(new Set(ids.map((id) => sanitizeFirestoreId(id))))
+    .map((id) => byId.get(id))
+    .filter((t): t is Transaction => Boolean(t && t.status === 'posted'));
 
+  if (targets.length === 0) return 0;
 
+  const isoNow = new Date().toISOString().slice(0, 64);
+  for (let i = 0; i < targets.length; i += WRITE_BATCH_CHUNK_SIZE) {
+    const chunk = targets.slice(i, i + WRITE_BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const existing of chunk) {
+      const nextHistory = [
+        ...sanitizeHistoryList(existing.history),
+        {
+          timestamp: isoNow,
+          action: 'reversed',
+          changes: sanitizeStr(
+            `${reasonLabel} (AED ${existing.amount.toFixed(2)})`,
+            300,
+            'Reversed'
+          ),
+        },
+      ].slice(-30);
+      batch.update(doc(db, 'users', uid, 'transactions', sanitizeFirestoreId(existing.id)), {
+        status: 'reversed',
+        history: nextHistory,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (isConnectivityOrTransientError(error)) throw error;
+      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/transactions`);
+    }
+  }
+
+  await waitForServerConfirmation();
+
+  // Keep staffExpenseAdvances synchronized for any affected advance/bill/return
+  const affectedAdvIds = new Set<string>();
+  for (const t of targets) {
+    if (isAdvanceGivenTx(t)) affectedAdvIds.add(t.id);
+    else if (t.advanceTransactionId) affectedAdvIds.add(t.advanceTransactionId);
+  }
+  for (const advId of affectedAdvIds) {
+    try {
+      await syncAdvanceRecordInFirestore(uid, advId);
+    } catch {
+      // Non-blocking sync
+    }
+  }
+
+  return targets.length;
+}
+
+export interface RestoreBackupResult {
+  transactionsAdded: number;
+  counterSalesRestored: number;
+  staffRestored: number;
+  accountsRestored: number;
+  advancesRestored: number;
+}
+
+async function deleteCollectionDocs(
+  uid: string,
+  subcollection: 'transactions' | 'counterSales' | 'staff' | 'accounts' | 'staffExpenseAdvances'
+): Promise<void> {
+  const path = `users/${uid}/${subcollection}`;
+  const colRef = collection(db, 'users', uid, subcollection);
+  const q = query(colRef, where('ownerId', '==', uid), limit(2000));
+  const snap = await getDocs(q);
+  const docs = snap.docs;
+  for (let i = 0; i < docs.length; i += WRITE_BATCH_CHUNK_SIZE) {
+    const chunk = docs.slice(i, i + WRITE_BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const d of chunk) {
+      batch.delete(d.ref);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (isConnectivityOrTransientError(error)) throw error;
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+}
+
+export async function restoreBackupToFirestore(
+  uid: string,
+  payload: BackupPayloadV1,
+  options: {
+    mode: 'merge' | 'replace';
+    modules: BackupModuleSelection;
+    onProgress?: (label: string) => void;
+  }
+): Promise<RestoreBackupResult> {
+  await ensureUserAccountDoc(uid);
+  const { mode, modules, onProgress } = options;
+  const result: RestoreBackupResult = {
+    transactionsAdded: 0,
+    counterSalesRestored: 0,
+    staffRestored: 0,
+    accountsRestored: 0,
+    advancesRestored: 0,
+  };
+
+  if (modules.transactions) {
+    onProgress?.(
+      mode === 'replace'
+        ? 'Replacing transactions...'
+        : 'Merging missing transactions...'
+    );
+    if (mode === 'replace') {
+      await deleteCollectionDocs(uid, 'transactions');
+    }
+    result.transactionsAdded = await batchCreateTransactionsInFirestore(
+      uid,
+      payload.data.transactions
+    );
+  }
+
+  if (modules.staffMembers) {
+    onProgress?.('Restoring staff directory...');
+    if (mode === 'replace') {
+      await deleteCollectionDocs(uid, 'staff');
+    }
+    const existingIds =
+      mode === 'merge'
+        ? new Set(
+            (
+              await getDocs(
+                query(collection(db, 'users', uid, 'staff'), where('ownerId', '==', uid), limit(1000))
+              )
+            ).docs.map((d) => d.id)
+          )
+        : new Set<string>();
+    for (const member of payload.data.staffMembers) {
+      const safeId = sanitizeFirestoreId(member.id, 'staff');
+      if (mode === 'merge' && existingIds.has(safeId)) continue;
+      await saveStaffMemberToFirestore(uid, { ...member, id: safeId });
+      result.staffRestored += 1;
+    }
+  }
+
+  if (modules.chartAccounts) {
+    onProgress?.('Restoring chart of accounts...');
+    if (mode === 'replace') {
+      await deleteCollectionDocs(uid, 'accounts');
+    }
+    const existingIds =
+      mode === 'merge'
+        ? new Set(
+            (
+              await getDocs(
+                query(
+                  collection(db, 'users', uid, 'accounts'),
+                  where('ownerId', '==', uid),
+                  limit(1000)
+                )
+              )
+            ).docs.map((d) => d.id)
+          )
+        : new Set<string>();
+    for (const account of payload.data.chartAccounts) {
+      const safeId = sanitizeFirestoreId(account.id, 'acc');
+      if (mode === 'merge' && existingIds.has(safeId)) continue;
+      await saveAccountToFirestore(uid, { ...account, id: safeId });
+      result.accountsRestored += 1;
+    }
+  }
+
+  if (modules.counterSales) {
+    onProgress?.('Restoring counter sales...');
+    if (mode === 'replace') {
+      await deleteCollectionDocs(uid, 'counterSales');
+    }
+    const existingIds =
+      mode === 'merge'
+        ? new Set(
+            (
+              await getDocs(
+                query(
+                  collection(db, 'users', uid, 'counterSales'),
+                  where('ownerId', '==', uid),
+                  limit(2000)
+                )
+              )
+            ).docs.map((d) => d.id)
+          )
+        : new Set<string>();
+    for (const rec of payload.data.counterSales) {
+      const safeId = sanitizeFirestoreId(rec.id, 'cs');
+      if (mode === 'merge' && existingIds.has(safeId)) continue;
+      await saveCounterSaleToFirestore(uid, { ...rec, id: safeId });
+      result.counterSalesRestored += 1;
+    }
+  }
+
+  if (modules.staffExpenseAdvances) {
+    onProgress?.('Syncing staff expense advances...');
+    if (mode === 'replace') {
+      await deleteCollectionDocs(uid, 'staffExpenseAdvances');
+    }
+    const allTxs = await fetchAllUserTransactions(uid);
+    const txIdSet = new Set(allTxs.filter((t) => t.status === 'posted' && isAdvanceGivenTx(t)).map((t) => t.id));
+    for (const adv of payload.data.staffExpenseAdvances) {
+      const safeAdvId = sanitizeFirestoreId(adv.linkedTransactionId || adv.id, 'adv');
+      if (txIdSet.has(safeAdvId)) {
+        try {
+          await syncAdvanceRecordInFirestore(uid, safeAdvId);
+          result.advancesRestored += 1;
+        } catch {
+          // Non-blocking sync
+        }
+      }
+    }
+  }
+
+  await waitForServerConfirmation();
+  return result;
+}
 

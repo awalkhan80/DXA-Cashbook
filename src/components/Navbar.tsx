@@ -13,6 +13,7 @@ import {
   Download,
   FileSpreadsheet,
   GitCompare,
+  HardDriveDownload,
   HelpCircle,
   KeyRound,
   Landmark,
@@ -222,6 +223,12 @@ const NAV_GROUPS: NavDropdownGroup[] = [
         label: 'Excel vs Database Sync',
         description: 'Compare Excel sheet & approve DB updates',
         icon: GitCompare,
+      },
+      {
+        id: 'backup_restore',
+        label: 'Backup & Restore',
+        description: 'Excel/JSON backup, restore & batch reverse',
+        icon: HardDriveDownload,
       },
       {
         id: 'audit_tests',

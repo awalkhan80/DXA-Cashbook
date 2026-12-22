@@ -20,6 +20,7 @@ import { CombinedExpenseReportView } from './components/CombinedExpenseReportVie
 import { ComprehensiveReportView } from './components/ComprehensiveReportView';
 import { ReconciliationView, ReconciliationApprovalPayload } from './components/ReconciliationView';
 import { AuditTestReportView } from './components/AuditTestReportView';
+import { BackupRestoreView } from './components/BackupRestoreView';
 import { TutorialView } from './components/TutorialView';
 import { AddTransactionModal } from './components/AddTransactionModal';
 import { MasterExcelSheetView, MasterSheetChangesPayload } from './components/MasterExcelSheetView';
@@ -43,8 +44,10 @@ import {
   CloudUserInfo,
   ConflictError,
   LegacyImportResult,
+  RestoreBackupResult,
   applyReconciliationInFirestore,
   batchCreateTransactionsInFirestore,
+  batchReverseTransactionsInFirestore,
   clearRegisterInFirestore,
   createClientRequestId,
   createTransactionInFirestore,
@@ -57,6 +60,7 @@ import {
   formatReadableFirestoreError,
   importLegacyTransactionsToFirestore,
   isConnectivityOrTransientError,
+  restoreBackupToFirestore,
   reverseTransactionInFirestore,
   sanitizeFirestoreId,
   saveAccountToFirestore,
@@ -70,6 +74,7 @@ import {
   subscribeToUserTransactions,
   updateTransactionInFirestore,
 } from './services/firestoreLedger';
+import type { BackupModuleSelection, BackupPayloadV1 } from './utils/backupRestore';
 import {
   PendingSyncOperation,
   applyPendingQueueToTransactions,
@@ -1263,6 +1268,39 @@ export default function App() {
     );
   };
 
+  const handleBatchReverseTransactions = async (
+    ids: string[],
+    label: string
+  ): Promise<number> => {
+    if (!uid) throw new Error('Please sign in with Google first.');
+    const res = await executeAutoSave(
+      `brev:${createClientRequestId('brev')}`,
+      () => batchReverseTransactionsInFirestore(uid, ids, label),
+      () => null
+    );
+    return res.result || 0;
+  };
+
+  const handleRestoreBackup = async (
+    payload: BackupPayloadV1,
+    options: {
+      mode: 'merge' | 'replace';
+      modules: BackupModuleSelection;
+      onProgress?: (label: string) => void;
+    }
+  ): Promise<RestoreBackupResult> => {
+    if (!uid) throw new Error('Please sign in with Google first.');
+    const res = await executeAutoSave(
+      `restore:${createClientRequestId('rst')}`,
+      () => restoreBackupToFirestore(uid, payload, options),
+      () => null
+    );
+    if (!res.result) {
+      throw new Error('Restore did not complete.');
+    }
+    return res.result;
+  };
+
   const handleExportExcel = () => {
     void exportToExcel(transactions);
   };
@@ -1678,6 +1716,20 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'backup_restore' && (
+          <BackupRestoreView
+            transactions={transactions}
+            counterSales={counterSales}
+            staffMembers={staffMembers}
+            chartAccounts={chartAccounts}
+            staffExpenseAdvances={staffExpenseAdvances}
+            userEmail={currentUser?.email || 'User'}
+            isCloudBusy={isMutating || isFlushingQueue}
+            onBatchReverseTransactions={handleBatchReverseTransactions}
+            onRestoreBackup={handleRestoreBackup}
+          />
+        )}
+
         {activeTab === 'audit_tests' && <AuditTestReportView />}
 
         {activeTab === 'help_tutorial' && (
@@ -1722,6 +1774,7 @@ export default function App() {
         onClose={() => setIsImportModalOpen(false)}
         onImportTransactions={handleImportTransactions}
         onExportExcel={handleExportExcel}
+        onOpenBackupRestore={() => setActiveTab('backup_restore')}
         existingTransactions={transactions}
       />
 
