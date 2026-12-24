@@ -11,6 +11,7 @@ import {
   isPayrollTransaction,
   PAYROLL_PAYMENT_SOURCES,
 } from '../data/defaultStaff';
+import { getVisiblePartyLabel } from '../data/defaultAccounts';
 import {
   computeStaffAdvanceLedger,
   isAdvanceGivenTx,
@@ -500,7 +501,7 @@ export function buildTransactionsCsv(transactions: Transaction[]): string {
         t.type,
         t.category,
         t.subCategory || '',
-        t.staffName || t.supplierName || '',
+        getVisiblePartyLabel(t),
         t.description,
         kind === 'bill_against_advance'
           ? 'Settled vs Advance'

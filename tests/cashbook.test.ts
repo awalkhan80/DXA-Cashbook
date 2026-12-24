@@ -16,9 +16,12 @@ import {
   STAFF_EXPENSE_ADVANCE_CATEGORY,
   getExpenseSubCategoryOptions,
   getMergedCategoryOptions,
+  getVisiblePartyLabel,
+  getVisibleStaffName,
   isExpenseAdvanceCategory,
   isSalaryOrAdvanceCategory,
   mergeChartOfAccounts,
+  shouldShowEmployeeName,
 } from '../src/data/defaultAccounts';
 import {
   TRACK_ONLY_ADVANCE_SOURCE,
@@ -91,6 +94,16 @@ import {
   parseAndValidateBackupJson,
   parseBackupFromExcelArrayBuffer,
 } from '../src/utils/backupRestore';
+import {
+  buildExpenseExportFilename,
+  buildExpensesExcelWorkbook,
+  filterExpensesForExport,
+  summarizeExpensesForExport,
+} from '../src/utils/expenseExcelExport';
+import {
+  buildCashbookExcelWorkbook,
+  buildCashbookExportFilename,
+} from '../src/utils/cashbookExcelExport';
 import { Transaction } from '../src/types/accounting';
 
 let server: http.Server;
@@ -2037,4 +2050,298 @@ test('28. backup module round-trips JSON and 6-sheet Excel backups and strips st
   assert.equal(diff.staffMembers.newCount, 0);
   assert.equal(diff.chartAccounts.newCount, 1);
   assert.equal(diff.staffExpenseAdvances.newCount, 1);
+});
+
+test('29. expense Excel export filters strictly by inclusive date range and builds Expenses/Summary/By Category sheets', () => {
+  const mkTx = (overrides: Partial<Transaction>): Transaction => ({
+    id: overrides.id || 'exp_tx',
+    date: overrides.date || '2026-12-01',
+    timestamp: `${overrides.date || '2026-12-01'}T10:00:00.000Z`,
+    register: 'ticket_counter',
+    type: 'expense',
+    sourceAccount: 'Ticket Counter Cash',
+    targetAccount: 'Fuel',
+    description: 'Expense entry',
+    category: 'Fuel',
+    subCategory: 'Buggy Fuel',
+    amount: 100,
+    vatStatus: 'no_vat',
+    vatPercentage: 0,
+    vatAmount: 0,
+    totalPaid: 100,
+    status: 'posted',
+    journalEntries: [{ debitAccount: 'Fuel', creditAccount: 'Ticket Counter Cash', amount: 100 }],
+    createdBy: 'Tester',
+    history: [],
+    ...overrides,
+  });
+
+  const rows: Transaction[] = [
+    mkTx({ id: 'before_range', date: '2026-11-30', amount: 50, totalPaid: 50 }),
+    mkTx({ id: 'in_day1', date: '2026-12-01', amount: 120, totalPaid: 120, category: 'Fuel' }),
+    mkTx({ id: 'in_day3', date: '2026-12-03', amount: 300, totalPaid: 300, category: 'Café Expenses' }),
+    mkTx({
+      id: 'in_day4_reversed',
+      date: '2026-12-04',
+      amount: 999,
+      totalPaid: 999,
+      status: 'reversed',
+    }),
+    mkTx({
+      id: 'in_day5_adv',
+      date: '2026-12-05',
+      amount: 500,
+      totalPaid: 500,
+      category: 'Staff Expense Advance Receivable',
+      subCategory: 'Official Expense Advance',
+      staffName: 'Sajid',
+      advanceAction: 'advance_given',
+    }),
+    mkTx({
+      id: 'in_day5_receipt',
+      date: '2026-12-05',
+      type: 'receipt',
+      amount: 400,
+      totalPaid: 400,
+      category: 'Ticket Sales',
+    }),
+    mkTx({ id: 'after_range', date: '2026-12-06', amount: 75, totalPaid: 75 }),
+  ];
+
+  const filtered = filterExpensesForExport(rows, {
+    startDate: '2026-12-01',
+    endDate: '2026-12-05',
+  });
+  assert.deepEqual(
+    filtered.map((t) => t.id),
+    ['in_day1', 'in_day3', 'in_day5_adv']
+  );
+
+  const summary = summarizeExpensesForExport(filtered);
+  assert.equal(summary.count, 3);
+  assert.equal(summary.directTotal, 420);
+  assert.equal(summary.advanceGivenTotal, 500);
+  assert.equal(summary.businessExpenseTotal, 420);
+
+  assert.equal(
+    buildExpenseExportFilename({ startDate: '2026-12-01', endDate: '2026-12-05' }),
+    'Expenses_2026-12-01_to_2026-12-05.xlsx'
+  );
+
+  const wb = buildExpensesExcelWorkbook(filtered, {
+    startDate: '2026-12-01',
+    endDate: '2026-12-05',
+  });
+  assert.deepEqual(wb.SheetNames, ['Expenses', 'Summary', 'By Category']);
+  const exportedDetail = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets.Expenses);
+  // 3 entries + 1 TOTAL row
+  assert.equal(exportedDetail.length, 4);
+  assert.equal(exportedDetail[0].Date, '2026-12-01');
+  assert.equal(exportedDetail[2].Date, '2026-12-05');
+  assert.equal(exportedDetail[3].Date, 'TOTAL');
+});
+
+test('30. employee name displays ONLY on Official Expense Advance and Staff Salary & Advances / Staff Advance', () => {
+  // Allowed: Official Expense Advance
+  assert.equal(
+    shouldShowEmployeeName({
+      category: 'Staff Expense Advance Receivable',
+      subCategory: 'Official Expense Advance',
+    }),
+    true
+  );
+  assert.equal(
+    shouldShowEmployeeName({
+      category: 'Damage Charges',
+      subCategory: 'Official Expense Advance',
+    }),
+    true
+  );
+  assert.equal(
+    shouldShowEmployeeName({
+      category: 'Staff Expense Advance Receivable',
+      subCategory: '',
+    }),
+    true
+  );
+
+  // Allowed: Staff Salary & Advances / Staff Salary / Staff Advance
+  assert.equal(shouldShowEmployeeName({ category: 'Staff Advance' }), true);
+  assert.equal(shouldShowEmployeeName({ category: 'Staff Salary & Advances' }), true);
+  assert.equal(shouldShowEmployeeName({ category: 'Staff Salary' }), true);
+
+  // Hidden: other advances & Damage Charges Received & regular expenses
+  assert.equal(
+    shouldShowEmployeeName({
+      category: 'Buggy Damage Charges',
+      subCategory: 'Advance Given to Staff',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowEmployeeName({
+      category: 'Staff Expense Advance Receivable',
+      subCategory: 'Petty Expense Advance',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowEmployeeName({
+      category: 'Staff Expense Advance Receivable',
+      subCategory: 'Advance Given to Staff',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowEmployeeName({
+      category: 'Damage Charges Received',
+      subCategory: 'Damage Charges Received',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowEmployeeName({
+      category: 'Fuel',
+      subCategory: 'Buggy Fuel',
+    }),
+    false
+  );
+
+  // Helpers strip hidden staff name and mirrored supplierName while preserving real vendor names
+  assert.equal(
+    getVisibleStaffName({
+      staffName: 'Noman Khan',
+      category: 'Buggy Damage Charges',
+      subCategory: 'Advance Given to Staff',
+    }),
+    ''
+  );
+  assert.equal(
+    getVisibleStaffName({
+      staffName: 'Noman Khan',
+      category: 'Staff Expense Advance Receivable',
+      subCategory: 'Official Expense Advance',
+    }),
+    'Noman Khan'
+  );
+  assert.equal(
+    getVisiblePartyLabel({
+      staffName: 'Noman Khan',
+      supplierName: 'Noman Khan',
+      category: 'Buggy Damage Charges',
+      subCategory: 'Advance Given to Staff',
+    }),
+    ''
+  );
+  assert.equal(
+    getVisiblePartyLabel({
+      staffName: 'Noman Khan',
+      supplierName: 'ADNOC',
+      category: 'Fuel',
+      subCategory: 'Buggy Fuel',
+    }),
+    'ADNOC'
+  );
+});
+
+test('31. cashbook Excel export builds Cashbook Entries & Summary sheets for any counter and hides unauthorized employee names', () => {
+  assert.equal(
+    buildCashbookExportFilename(
+      { register: 'ticket_counter', startDate: '2026-12-18', endDate: '2026-12-24' },
+      'xlsx'
+    ),
+    'Ticket_Counter_2026-12-18_to_2026-12-24.xlsx'
+  );
+  assert.equal(
+    buildCashbookExportFilename(
+      { register: 'supermarket', startDate: '2026-12-01', endDate: '2026-12-05' },
+      'csv'
+    ),
+    'Supermarket_2026-12-01_to_2026-12-05.csv'
+  );
+  assert.equal(
+    buildCashbookExportFilename({ register: 'all' }, 'xlsx'),
+    'All_Cashbooks_All_Dates.xlsx'
+  );
+
+  const sample: Transaction[] = [
+    {
+      id: 'cb_1',
+      date: '2026-12-23',
+      timestamp: '2026-12-23T09:00:00.000Z',
+      register: 'ticket_counter',
+      type: 'receipt',
+      sourceAccount: 'Ticket Sales',
+      targetAccount: 'Ticket Counter Cash',
+      description: 'Ticket sales',
+      category: 'Ticket Sales',
+      amount: 1000,
+      vatStatus: 'no_vat',
+      vatPercentage: 0,
+      vatAmount: 0,
+      totalPaid: 1000,
+      status: 'posted',
+      journalEntries: [],
+      createdBy: 'Tester',
+    },
+    {
+      id: 'cb_2',
+      date: '2026-12-23',
+      timestamp: '2026-12-23T10:00:00.000Z',
+      register: 'ticket_counter',
+      type: 'expense',
+      sourceAccount: 'Ticket Counter Cash',
+      targetAccount: 'Staff Salary & Advances',
+      description: 'Staff Salary & Advances — Bakht',
+      category: 'Staff Salary & Advances',
+      staffName: 'Bakht-i-Rehman',
+      supplierName: 'Bakht-i-Rehman',
+      amount: 50,
+      vatStatus: 'no_vat',
+      vatPercentage: 0,
+      vatAmount: 0,
+      totalPaid: 50,
+      status: 'posted',
+      journalEntries: [],
+      createdBy: 'Tester',
+    },
+    {
+      id: 'cb_3',
+      date: '2026-12-23',
+      timestamp: '2026-12-23T11:00:00.000Z',
+      register: 'ticket_counter',
+      type: 'expense',
+      sourceAccount: 'Ticket Counter Cash',
+      targetAccount: 'Buggy Damage Charges',
+      description: 'Buggy Damage Charges (No Bill)',
+      category: 'Buggy Damage Charges',
+      subCategory: 'Advance Given to Staff',
+      staffName: 'Noman Khan',
+      supplierName: 'Noman Khan',
+      amount: 200,
+      vatStatus: 'no_vat',
+      vatPercentage: 0,
+      vatAmount: 0,
+      totalPaid: 200,
+      status: 'posted',
+      journalEntries: [],
+      createdBy: 'Tester',
+    },
+  ];
+
+  const wb = buildCashbookExcelWorkbook(sample, {
+    title: 'Ticket Counter Ledger',
+    register: 'ticket_counter',
+    startDate: '2026-12-18',
+    endDate: '2026-12-24',
+  });
+  assert.deepEqual(wb.SheetNames, ['Cashbook Entries', 'Summary']);
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Cashbook Entries']);
+  assert.equal(rows.length, 4); // 3 entries + TOTAL
+  assert.equal(rows[1]['Staff Member'], 'Bakht-i-Rehman'); // Staff Salary & Advances -> visible
+  assert.equal(rows[2]['Staff Member'], ''); // Buggy Damage Charges / Advance Given to Staff -> hidden
+  assert.equal(rows[2]['Supplier / Vendor'], ''); // mirrored hidden staffName stripped
+  assert.equal(rows[3].Date, 'TOTAL');
+  assert.equal(rows[3]['Cash In (AED)'], 1000);
+  assert.equal(rows[3]['Cash Out (AED)'], 250);
 });

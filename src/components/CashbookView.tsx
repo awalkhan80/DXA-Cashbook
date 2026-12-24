@@ -6,6 +6,7 @@ import {
   Transaction,
 } from '../types/accounting';
 import { calculateBalances, findExistingDuplicateIds, matchesAmountQuery } from '../utils/accountingEngine';
+import { getVisibleStaffName, shouldShowEmployeeName } from '../data/defaultAccounts';
 import {
   isAdvanceGivenTx,
   isAdvanceReturnedTx,
@@ -13,6 +14,7 @@ import {
   isTrackOnlyAdvanceTx,
 } from '../utils/staffExpenseAdvances';
 import { ReportDatePreset, getReportDatePresetRange } from '../utils/reportingEngine';
+import { exportCashbookToCsv, exportCashbookToExcel } from '../utils/cashbookExcelExport';
 import { TicketCounterAdvancePanel } from './TicketCounterAdvancePanel';
 import {
   Ticket,
@@ -31,6 +33,8 @@ import {
   Calendar,
   SlidersHorizontal,
   ArrowUpDown,
+  FileSpreadsheet,
+  Download,
 } from 'lucide-react';
 
 interface CashbookViewProps {
@@ -157,8 +161,8 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
       Array.from(
         new Set(
           registerScoped
-            .filter((t) => t && !isDamageChargesReceived(t))
-            .map((t) => String(t.staffName || '').trim())
+            .filter((t) => t && !isDamageChargesReceived(t) && shouldShowEmployeeName(t))
+            .map((t) => getVisibleStaffName(t))
             .filter(Boolean)
         )
       ).sort((a, b) => a.localeCompare(b)),
@@ -281,7 +285,7 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase().replace(/,/g, '');
         const amtNum = Number(t.amount) || 0;
-        const staffPart = isDamageChargesReceived(t) ? '' : t.staffName || '';
+        const staffPart = isDamageChargesReceived(t) ? '' : getVisibleStaffName(t);
         const hay = `${t.date || ''} ${t.description || ''} ${t.category || ''} ${t.subCategory || ''} ${staffPart} ${t.supplierName || ''} ${t.invoiceNumber || ''} ${t.referenceId || ''} ${t.advanceTransactionId || ''} ${amtNum} ${amtNum.toFixed(2)}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -399,6 +403,44 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                exportCashbookToExcel(filteredTransactions, {
+                  title,
+                  register,
+                  startDate,
+                  endDate,
+                  inflow: filteredSummary.inflow,
+                  outflow: filteredSummary.outflow,
+                  net: filteredSummary.net,
+                  nonCashAdvCount: filteredSummary.nonCashAdvCount,
+                })
+              }
+              disabled={filteredTransactions.length === 0}
+              className="flex-1 sm:flex-none justify-center px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold text-xs sm:text-sm transition flex items-center whitespace-nowrap shrink-0"
+            >
+              <FileSpreadsheet className="w-4 h-4 mr-1.5 shrink-0" /> Export Excel
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                exportCashbookToCsv(filteredTransactions, {
+                  title,
+                  register,
+                  startDate,
+                  endDate,
+                  inflow: filteredSummary.inflow,
+                  outflow: filteredSummary.outflow,
+                  net: filteredSummary.net,
+                  nonCashAdvCount: filteredSummary.nonCashAdvCount,
+                })
+              }
+              disabled={filteredTransactions.length === 0}
+              className="flex-1 sm:flex-none justify-center px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 border border-slate-200 font-semibold text-xs sm:text-sm transition flex items-center whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5 mr-1.5 shrink-0" /> CSV
+            </button>
             {onClearTransactions && register !== 'supermarket' && registerTransactionsCount > 0 && (
               <button
                 onClick={() => setIsClearConfirmOpen(true)}
@@ -844,6 +886,26 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
               <span className="font-sans font-normal text-[11px] text-slate-500 mr-1">Net:</span>
               AED {filteredSummary.net.toLocaleString(undefined, { minimumFractionDigits: 2 })}
             </span>
+            <button
+              type="button"
+              onClick={() =>
+                exportCashbookToExcel(filteredTransactions, {
+                  title,
+                  register,
+                  startDate,
+                  endDate,
+                  inflow: filteredSummary.inflow,
+                  outflow: filteredSummary.outflow,
+                  net: filteredSummary.net,
+                  nonCashAdvCount: filteredSummary.nonCashAdvCount,
+                })
+              }
+              disabled={filteredTransactions.length === 0}
+              className="font-sans inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-[11px] font-semibold transition whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export Excel ({filteredTransactions.length})
+            </button>
           </div>
         </div>
       </div>
@@ -934,11 +996,14 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                         {tx.subCategory}
                       </span>
                     )}
-                    {tx.staffName && (
-                      <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-medium">
-                        Staff: {tx.staffName}
-                      </span>
-                    )}
+                    {(() => {
+                      const visibleStaff = getVisibleStaffName(tx);
+                      return visibleStaff ? (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-medium">
+                          Staff: {visibleStaff}
+                        </span>
+                      ) : null;
+                    })()}
                     {tx.advanceTransactionId && (tx.advanceAction === 'bill_against_advance' || tx.advanceAction === 'advance_returned') && (
                       <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 font-mono text-[10px] font-semibold">
                         vs {tx.advanceTransactionId}
@@ -1074,11 +1139,14 @@ export const CashbookView: React.FC<CashbookViewProps> = ({
                             {tx.subCategory}
                           </span>
                         )}
-                        {tx.staffName && (
-                          <span className="text-[11px] font-medium text-amber-800">
-                            Staff: {tx.staffName}
-                          </span>
-                        )}
+                        {(() => {
+                          const visibleStaff = getVisibleStaffName(tx);
+                          return visibleStaff ? (
+                            <span className="text-[11px] font-medium text-amber-800">
+                              Staff: {visibleStaff}
+                            </span>
+                          ) : null;
+                        })()}
                         {tx.advanceTransactionId && (tx.advanceAction === 'bill_against_advance' || tx.advanceAction === 'advance_returned') && (
                           <span className="text-[10px] font-mono font-semibold text-sky-700">
                             Settled vs {tx.advanceTransactionId}

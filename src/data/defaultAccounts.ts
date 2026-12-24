@@ -300,3 +300,96 @@ export function isDamageChargeCategory(category: string): boolean {
   }
   return c.includes('damage charge') || c.includes('damage fee') || c === 'damage';
 }
+
+/**
+ * Returns true ONLY when an employee name should be displayed on a transaction:
+ *  - Official Expense Advance (`subCategory` contains "official expense advance",
+ *    or `category` is "Official Expense Advance", or `Staff Expense Advance Receivable`
+ *    / `Staff Expense Advance` with an empty/Official Expense Advance/Unspent Advance Returned sub-category)
+ *  - Staff Salary & Advances / Staff Salary / Staff Advance
+ *
+ * All other advances (e.g. `Advance Given to Staff` under Buggy Damage Charges,
+ * `Petty Expense Advance`, general expenses, bills, or Damage Charges Received)
+ * do not display an employee name.
+ */
+export function shouldShowEmployeeName(tx: {
+  category?: string;
+  subCategory?: string;
+  sourceAccount?: string;
+  targetAccount?: string;
+}): boolean {
+  const cat = String(tx.category || '').trim().toLowerCase();
+  const sub = String(tx.subCategory || '').trim().toLowerCase();
+
+  if (
+    cat.includes('damage charges received') ||
+    sub.includes('damage charges received') ||
+    (cat.includes('damage') &&
+      (cat.includes('received') ||
+        cat.includes('income') ||
+        cat.includes('revenue') ||
+        cat.includes('collection')))
+  ) {
+    return false;
+  }
+
+  // Staff Salary & Advances / Staff Salary / Staff Advance
+  if (isSalaryOrAdvanceCategory(cat)) {
+    return true;
+  }
+
+  // Official Expense Advance only
+  if (sub.includes('official expense advance') || cat === 'official expense advance') {
+    return true;
+  }
+
+  if (
+    (cat === 'staff expense advance receivable' || cat === 'staff expense advance') &&
+    (!sub || sub === 'official expense advance' || sub === 'unspent advance returned')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns the displayable employee name for a transaction, or '' when hidden.
+ */
+export function getVisibleStaffName(tx: {
+  staffName?: string;
+  category?: string;
+  subCategory?: string;
+  sourceAccount?: string;
+  targetAccount?: string;
+}): string {
+  const name = String(tx.staffName || '').trim();
+  if (!name) return '';
+  return shouldShowEmployeeName(tx) ? name : '';
+}
+
+/**
+ * Returns the displayable staff/vendor label for reports & exports without leaking
+ * hidden employee names via mirrored `supplierName`.
+ */
+export function getVisiblePartyLabel(tx: {
+  staffName?: string;
+  supplierName?: string;
+  category?: string;
+  subCategory?: string;
+  sourceAccount?: string;
+  targetAccount?: string;
+}): string {
+  const visibleStaff = getVisibleStaffName(tx);
+  const rawStaff = String(tx.staffName || '').trim();
+  const rawSupplier = String(tx.supplierName || '').trim();
+  const safeSupplier =
+    rawSupplier && rawSupplier !== rawStaff
+      ? rawSupplier
+      : visibleStaff
+        ? rawSupplier
+        : '';
+  return [visibleStaff, safeSupplier !== visibleStaff ? safeSupplier : '']
+    .filter(Boolean)
+    .join(' · ');
+}

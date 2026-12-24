@@ -7,6 +7,7 @@ import {
   VatStatus,
 } from '../types/accounting';
 import { exportToExcel } from '../utils/accountingEngine';
+import { getVisiblePartyLabel, getVisibleStaffName } from '../data/defaultAccounts';
 import {
   ReportDatePreset,
   ReportFlowFilter,
@@ -393,7 +394,7 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
         Type: t.type,
         Category: t.category,
         'Sub-Category': t.subCategory || '',
-        'Staff / Payee': t.staffName || t.supplierName || '',
+        'Staff / Payee': getVisiblePartyLabel(t),
         Description: t.description,
         'Receipt (AED)': kind === 'receipt' ? amt : 0,
         'Payment (AED)': kind === 'payment' ? amt : 0,
@@ -1581,7 +1582,10 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
                       <span>
                         {tx.category}
                         {tx.subCategory ? ` · ${tx.subCategory}` : ''}
-                        {tx.staffName ? ` · ${tx.staffName}` : ''}
+                        {(() => {
+                          const vs = getVisibleStaffName(tx);
+                          return vs ? ` · ${vs}` : '';
+                        })()}
                       </span>
                       {onOpenEditModal && (
                         <button
@@ -1668,13 +1672,12 @@ export const ComprehensiveReportView: React.FC<ComprehensiveReportViewProps> = (
                         </td>
                         <td className="py-3 px-4">
                           <div className="text-slate-900 font-medium">{tx.description}</div>
-                          {(tx.staffName || tx.supplierName) && (
-                            <div className="text-[11px] text-slate-500">
-                              {[tx.staffName, tx.supplierName !== tx.staffName ? tx.supplierName : '']
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </div>
-                          )}
+                          {(() => {
+                            const party = getVisiblePartyLabel(tx);
+                            return party ? (
+                              <div className="text-[11px] text-slate-500">{party}</div>
+                            ) : null;
+                          })()}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700 font-semibold whitespace-nowrap">
                           {kind === 'receipt' ? fmtAed(amt) : '—'}

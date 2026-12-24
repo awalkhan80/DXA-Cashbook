@@ -7,6 +7,7 @@ import {
   STAFF_EXPENSE_ADVANCE_CATEGORY,
   getExpenseSubCategoryOptions,
   getMergedCategoryOptions,
+  getVisibleStaffName,
 } from '../data/defaultAccounts';
 import { DEFAULT_STAFF_LIST } from '../data/defaultStaff';
 import {
@@ -19,12 +20,23 @@ import {
   isBillAgainstAdvanceTx,
 } from '../utils/staffExpenseAdvances';
 import {
+  ReportDatePreset,
+  getReportDatePresetRange,
+} from '../utils/reportingEngine';
+import {
+  exportExpensesToExcel,
+  filterExpensesForExport,
+  summarizeExpensesForExport,
+} from '../utils/expenseExcelExport';
+import {
   AlertTriangle,
+  Calendar,
   ChevronDown,
   ChevronUp,
   Coins,
   Edit3,
   FileCheck2,
+  FileSpreadsheet,
   Loader2,
   ReceiptText,
   RefreshCw,
@@ -111,6 +123,10 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
   const [tableFilterType, setTableFilterType] = useState<TableTypeFilter>('all');
   const [tableFilterCategory, setTableFilterCategory] = useState<string>('all');
   const [tableFilterSubCategory, setTableFilterSubCategory] = useState<string>('all');
+  const [exportPreset, setExportPreset] = useState<ReportDatePreset | 'custom'>('all');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const clientRequestIdRef = useRef<string>(createClientRequestId('exp'));
   const submitLockRef = useRef<boolean>(false);
@@ -476,33 +492,84 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
     [expenseAndAdvanceTxs]
   );
 
+  const isInvalidDateRange = Boolean(startDate && endDate && startDate > endDate);
+
   const filteredTableTxs = useMemo(() => {
-    return expenseAndAdvanceTxs.filter((t) => {
-      if (tableFilterType === 'advance_given' && !isAdvanceGivenTx(t)) return false;
-      if (tableFilterType === 'bill_against_advance' && !isBillAgainstAdvanceTx(t))
-        return false;
-      if (tableFilterType === 'advance_returned' && !isAdvanceReturnedTx(t)) return false;
-      if (
-        tableFilterType === 'direct' &&
-        (isAdvanceGivenTx(t) || isBillAgainstAdvanceTx(t) || isAdvanceReturnedTx(t))
-      ) {
-        return false;
-      }
-      if (tableFilterCategory !== 'all' && t.category !== tableFilterCategory) return false;
-      if (
-        tableFilterSubCategory !== 'all' &&
-        (t.subCategory || '') !== tableFilterSubCategory
-      ) {
-        return false;
-      }
-      return true;
-    });
+    if (isInvalidDateRange) return [];
+    return filterExpensesForExport(transactions, {
+      startDate,
+      endDate,
+      entryType: tableFilterType,
+      category: tableFilterCategory,
+      subCategory: tableFilterSubCategory,
+    }).reverse(); // newest first for on-screen table
   }, [
-    expenseAndAdvanceTxs,
+    transactions,
+    startDate,
+    endDate,
     tableFilterType,
     tableFilterCategory,
     tableFilterSubCategory,
+    isInvalidDateRange,
   ]);
+
+  const exportRows = useMemo(() => {
+    if (isInvalidDateRange) return [];
+    return filterExpensesForExport(transactions, {
+      startDate,
+      endDate,
+      entryType: tableFilterType,
+      category: tableFilterCategory,
+      subCategory: tableFilterSubCategory,
+    });
+  }, [
+    transactions,
+    startDate,
+    endDate,
+    tableFilterType,
+    tableFilterCategory,
+    tableFilterSubCategory,
+    isInvalidDateRange,
+  ]);
+
+  const exportSummary = useMemo(
+    () => summarizeExpensesForExport(exportRows),
+    [exportRows]
+  );
+
+  const handleDatePresetClick = (preset: ReportDatePreset) => {
+    setExportPreset(preset);
+    const range = getReportDatePresetRange(preset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+    setExportNotice(null);
+  };
+
+  const handleClearDateFilter = () => {
+    setExportPreset('all');
+    setStartDate('');
+    setEndDate('');
+    setExportNotice(null);
+  };
+
+  const handleExportExpensesExcel = () => {
+    if (isInvalidDateRange) {
+      setExportNotice('From Date cannot be after To Date.');
+      return;
+    }
+    if (exportRows.length === 0) {
+      setExportNotice('No expense entries found for the selected dates.');
+      return;
+    }
+    const filename = exportExpensesToExcel(exportRows, {
+      startDate,
+      endDate,
+      entryType: tableFilterType,
+      category: tableFilterCategory,
+      subCategory: tableFilterSubCategory,
+    });
+    setExportNotice(`Exported ${exportRows.length} row(s) to ${filename}`);
+  };
 
   const directExpensesTotal = useMemo(
     () =>
@@ -571,6 +638,117 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Export Expenses to Excel by Date Range */}
+      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span className="text-sm font-bold text-slate-900">
+              Export Expenses to Excel by Date
+            </span>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {exportRows.length} {exportRows.length === 1 ? 'entry' : 'entries'} &middot; Business Expenses AED{' '}
+              {exportSummary.businessExpenseTotal.toLocaleString(undefined, {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'All Dates' },
+                { id: 'today', label: 'Today' },
+                { id: 'last_7_days', label: 'Last 7 Days' },
+                { id: 'this_month', label: 'This Month' },
+                { id: 'last_month', label: 'Last Month' },
+              ] as Array<{ id: ReportDatePreset; label: string }>
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => handleDatePresetClick(preset.id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
+                  exportPreset === preset.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+          <div className="flex-1 min-w-[160px]">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              From Date
+            </label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => {
+                setStartDate(e.target.value);
+                setExportPreset('custom');
+                setExportNotice(null);
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-800 tabular-nums focus:outline-none focus:border-emerald-600"
+            />
+          </div>
+          <div className="flex-1 min-w-[160px]">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              To Date
+            </label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => {
+                setEndDate(e.target.value);
+                setExportPreset('custom');
+                setExportNotice(null);
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm font-medium text-slate-800 tabular-nums focus:outline-none focus:border-emerald-600"
+            />
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {(startDate || endDate) && (
+              <button
+                type="button"
+                onClick={handleClearDateFilter}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleExportExpensesExcel}
+              disabled={isInvalidDateRange || exportRows.length === 0}
+              className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-semibold transition inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              Export Excel (.xlsx)
+            </button>
+          </div>
+        </div>
+
+        {(isInvalidDateRange || exportNotice) && (
+          <div
+            className={`text-xs font-medium ${
+              isInvalidDateRange || exportNotice?.startsWith('No ')
+                ? 'text-rose-700'
+                : 'text-emerald-700'
+            }`}
+          >
+            {isInvalidDateRange
+              ? 'From Date cannot be later than To Date.'
+              : exportNotice}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1417,6 +1595,15 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  onClick={handleExportExpensesExcel}
+                  disabled={isInvalidDateRange || exportRows.length === 0}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Export ({exportRows.length})
+                </button>
               </div>
             </div>
 
@@ -1451,29 +1638,46 @@ export const VatExpensesView: React.FC<VatExpensesViewProps> = ({
                           )}
                         </td>
                         <td className="py-3 text-xs">
-                          {isBillVsAdv ? (
-                            <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200">
-                              Advance Bill: {t.staffName || t.supplierName || 'Staff'}
-                              {t.advanceTransactionId ? ` [${t.advanceTransactionId}]` : ''}
-                            </span>
-                          ) : isAdvGiven ? (
-                            <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-semibold border border-amber-200">
-                              Advance Asset: {t.staffName || t.supplierName || 'Staff'} [{t.id}]
-                            </span>
-                          ) : isAdvReturn ? (
-                            <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
-                              Cash Returned: {t.staffName || t.supplierName || 'Staff'}
-                              {t.advanceTransactionId ? ` [${t.advanceTransactionId}]` : ''}
-                            </span>
-                          ) : (
-                            <span className="text-slate-600">
-                              {t.register === 'ticket_counter'
-                                ? 'Ticket Counter'
-                                : t.register === 'bank_payment'
-                                  ? 'Bank Payment'
-                                  : 'Supermarket'}
-                            </span>
-                          )}
+                          {(() => {
+                            const visibleStaff = getVisibleStaffName(t);
+                            const safeSupplier =
+                              t.supplierName && t.supplierName !== t.staffName
+                                ? t.supplierName
+                                : '';
+                            const labelName = visibleStaff || safeSupplier;
+                            if (isBillVsAdv) {
+                              return (
+                                <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-semibold border border-indigo-200">
+                                  Advance Bill{labelName ? `: ${labelName}` : ''}
+                                  {t.advanceTransactionId ? ` [${t.advanceTransactionId}]` : ''}
+                                </span>
+                              );
+                            }
+                            if (isAdvGiven) {
+                              return (
+                                <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-semibold border border-amber-200">
+                                  Advance Asset{labelName ? `: ${labelName}` : ''} [{t.id}]
+                                </span>
+                              );
+                            }
+                            if (isAdvReturn) {
+                              return (
+                                <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
+                                  Cash Returned{labelName ? `: ${labelName}` : ''}
+                                  {t.advanceTransactionId ? ` [${t.advanceTransactionId}]` : ''}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span className="text-slate-600">
+                                {t.register === 'ticket_counter'
+                                  ? 'Ticket Counter'
+                                  : t.register === 'bank_payment'
+                                    ? 'Bank Payment'
+                                    : 'Supermarket'}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 text-slate-600 text-xs">{t.description}</td>
                         <td

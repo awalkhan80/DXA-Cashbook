@@ -364,10 +364,6 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const isStaffExpAdvCat = isExpenseAdvanceCategory(resolvedCategory);
   const isDamageChargeCat =
     type === 'expense' && isDamageChargeCategory(resolvedCategory);
-  const isAnyAdvanceCat =
-    !isStaffExpAdvCat &&
-    type === 'expense' &&
-    resolvedCategory.trim().toLowerCase().includes('advance');
   const resolvedSubLower = resolvedSubCategory.trim().toLowerCase();
   const isAdvSubGiven =
     type === 'expense' &&
@@ -376,11 +372,21 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const isAdvSubBill =
     type === 'expense' && resolvedSubLower === 'bills submitted against advance';
   const isAdvSubReturn = resolvedSubLower === 'unspent advance returned';
-  const isStaffExpAdvFlow = isStaffExpAdvCat || isAdvSubGiven || isAdvSubBill || isAdvSubReturn;
+  const isOfficialExpenseAdvanceSub =
+    resolvedSubLower.includes('official expense advance') ||
+    resolvedCategory.trim().toLowerCase() === 'official expense advance';
+  const isOfficialExpenseAdvanceCat =
+    isStaffExpAdvCat &&
+    (!resolvedSubLower ||
+      resolvedSubLower.includes('official expense advance') ||
+      resolvedSubLower === 'unspent advance returned');
+  const isStaffExpAdvFlow =
+    isOfficialExpenseAdvanceSub ||
+    isOfficialExpenseAdvanceCat ||
+    isAdvSubBill ||
+    isAdvSubReturn;
   const showEmployeeDesignation =
     isSalaryOrAdvanceCategory(resolvedCategory) ||
-    isDamageChargeCat ||
-    isAnyAdvanceCat ||
     isStaffExpAdvFlow ||
     (type === 'expense' && settledAgainstAdvance);
   const selectedStaff =

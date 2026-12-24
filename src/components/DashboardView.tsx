@@ -18,7 +18,6 @@ import {
   Landmark,
   Receipt,
   ShieldAlert,
-  CheckCircle2,
   TrendingUp,
   PlusCircle,
   ArrowDownLeft,
@@ -101,61 +100,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Welcome Banner */}
-      <div className="bg-slate-900 rounded-2xl p-6 md:p-8 text-white border border-slate-800 relative overflow-hidden">
-        <div className="relative z-10 max-w-3xl">
-          <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-3 flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>Double-Entry Accounting Engine Active</span>
-          </div>
-          <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight">
-            Multi-Register Cash Management
-          </h2>
-          <p className="text-slate-300 text-sm md:text-base mt-2">
-            Independent ledgers for Ticket Counter Cash and Supermarket Cash with strict accounting controls, Cash In / Cash Out filtering, and Excel-style batch entry.
-          </p>
-          <div className="flex flex-wrap gap-3 mt-6">
-            <button
-              type="button"
-              onClick={onOpenAddModal}
-              className="px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-semibold text-sm transition shadow-lg flex items-center whitespace-nowrap shrink-0"
-            >
-              <PlusCircle className="w-4 h-4 mr-2 shrink-0" /> Record Transaction
-            </button>
-            {onOpenMultiEntryModal && (
-              <button
-                type="button"
-                onClick={onOpenMultiEntryModal}
-                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm border border-slate-600 transition flex items-center whitespace-nowrap shrink-0"
-              >
-                <Table2 className="w-4 h-4 mr-2 shrink-0 text-emerald-400" /> Excel Sheet Entry
-              </button>
-            )}
-            {onOpenMasterSheet && (
-              <button
-                type="button"
-                onClick={onOpenMasterSheet}
-                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm border border-slate-600 transition flex items-center whitespace-nowrap shrink-0"
-              >
-                <Table2 className="w-4 h-4 mr-2 shrink-0" /> Master Sheet (Edit All)
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setActiveTab('bank_payments')}
-              className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm border border-slate-600 transition flex items-center whitespace-nowrap shrink-0"
-            >
-              <Landmark className="w-4 h-4 mr-2 shrink-0" /> Bank Payments Module
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('audit_tests')}
-              className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-sm border border-slate-700 transition flex items-center whitespace-nowrap shrink-0"
-            >
-              <ShieldAlert className="w-4 h-4 mr-2 shrink-0 text-emerald-400" /> Audit &amp; Tests
-            </button>
-          </div>
-        </div>
+      {/* Quick Actions Bar */}
+      <div className="bg-white rounded-2xl px-4 py-3 border border-slate-200 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenAddModal}
+          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm transition flex items-center whitespace-nowrap shrink-0"
+        >
+          <PlusCircle className="w-4 h-4 mr-1.5 shrink-0" /> Record Transaction
+        </button>
+        {onOpenMultiEntryModal && (
+          <button
+            type="button"
+            onClick={onOpenMultiEntryModal}
+            className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm transition flex items-center whitespace-nowrap shrink-0"
+          >
+            <Table2 className="w-4 h-4 mr-1.5 shrink-0 text-emerald-700" /> Excel Sheet Entry
+          </button>
+        )}
+        {onOpenMasterSheet && (
+          <button
+            type="button"
+            onClick={onOpenMasterSheet}
+            className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm transition flex items-center whitespace-nowrap shrink-0"
+          >
+            <Table2 className="w-4 h-4 mr-1.5 shrink-0 text-slate-600" /> Master Sheet
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setActiveTab('bank_payments')}
+          className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm transition flex items-center whitespace-nowrap shrink-0"
+        >
+          <Landmark className="w-4 h-4 mr-1.5 shrink-0 text-slate-600" /> Bank Payments
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('audit_tests')}
+          className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition flex items-center whitespace-nowrap shrink-0"
+        >
+          <ShieldAlert className="w-4 h-4 mr-1.5 shrink-0 text-emerald-700" /> Audit &amp; Tests
+        </button>
       </div>
 
       {/* Register Summary Cards */}

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { matchesAmountQuery } from '../utils/accountingEngine';
+import { getVisiblePartyLabel } from '../data/defaultAccounts';
 import {
   ReportDatePreset,
   formatRegisterLabel,
@@ -481,7 +482,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
             : formatRegisterLabel(t.register),
           t.category,
           t.subCategory || 'General',
-          t.staffName || t.supplierName || '',
+          getVisiblePartyLabel(t),
           isBillAgainstAdvanceTx(t) ? 'Settled vs Advance' : 'Direct Expense',
           isBillAgainstAdvanceTx(t) ? t.advanceTransactionId || 'Unlinked' : '',
           t.invoiceNumber || '',
@@ -506,7 +507,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
           : formatRegisterLabel(t.register),
       Category: t.category,
       'Sub-Category': t.subCategory || 'General',
-      'Staff / Supplier': t.staffName || t.supplierName || 'N/A',
+      'Staff / Supplier': getVisiblePartyLabel(t) || 'N/A',
       'Advance ID Ref': isBillAgainstAdvanceTx(t)
         ? t.advanceTransactionId || 'Unlinked'
         : 'Direct Expense',
@@ -1400,7 +1401,7 @@ export const CombinedExpenseReportView: React.FC<CombinedExpenseReportViewProps>
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
-                          {t.staffName || t.supplierName || '—'}
+                          {getVisiblePartyLabel(t) || '—'}
                         </td>
                         <td className="py-2.5 px-3 text-slate-600 max-w-sm">
                           <div className="truncate">{t.description}</div>
